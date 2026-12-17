@@ -6,6 +6,8 @@ allowBuilds:
   workerd: true # the runtime wrangler dev runs on
   sharp: false # optional image lib miniflare pulls in; the blog doesn't need it
 minimumReleaseAge: 10080
+# pnpm 12 defaults this to true; false refuses versions with no publish time.
+minimumReleaseAgeIgnoreMissingTime: false
 trustPolicy: no-downgrade
 trustPolicyIgnoreAfter: 43200
 # Exact pins only; mirrors the forum's exclusions for the same wrangler line.

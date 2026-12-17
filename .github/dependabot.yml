@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 ItsWempo
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Keeps the pinned action SHAs and npm dependencies current (7-day wait
+# on both, matching pnpm-workspace.yaml minimumReleaseAge).
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "ci"
+    cooldown:
+      default-days: 7
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore"
+    cooldown:
+      default-days: 7

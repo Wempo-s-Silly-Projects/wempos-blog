@@ -6,6 +6,8 @@
   "name": "wempos-blog",
   "main": "src/worker.ts",
   "compatibility_date": "2026-12-01",
+  // Original line numbers in Workers Logs and Issues (free).
+  "upload_source_maps": true,
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
