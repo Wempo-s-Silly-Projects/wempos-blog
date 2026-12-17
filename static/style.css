@@ -1,0 +1,301 @@
+/*
+ * Copyright 2026 ItsWempo
+ *
+ * This file is part of Wempo's Blog.
+ *
+ * Wempo's Blog is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the
+ * GNU Affero General Public License along with this program.  If not,
+ * see <https://www.gnu.org/licenses/>.
+ */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* SPDX-FileCopyrightText: 2026 ItsWempo */
+
+/* The forum's paper-on-a-desk look (colours from wempos-forum
+   public/styles.css). Comic Neue is OFL-1.1, same files the forum serves. */
+@font-face {
+  font-family: "Comic Neue";
+  src: url("/fonts/comic-neue-regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Comic Neue";
+  src: url("/fonts/comic-neue-regular-italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Comic Neue";
+  src: url("/fonts/comic-neue-bold.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+  --font: "Comic Neue", "Comic Sans MS", "Chalkboard SE", "Trebuchet MS", "Segoe UI", system-ui, sans-serif;
+  --paper: #fffaf0;
+  --paper-shadow: #e5d7bc;
+  --desk: #f7efdc;
+  --desk-dot: #cfbf9c;
+  --ink: #24364a;
+  --muted: #52606f;
+  --line: #cbbd9f;
+  --card-border: #687f5f;
+  --rule: rgb(91 124 91 / 12%);
+  --yellow: #f3cf67;
+  --on-yellow: #24364a;
+  --link: #245f49;
+  --link-hover: #8b382e;
+  --field: #fffdf8;
+  --focus: #0758c9;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #1d2836;
+    --paper-shadow: #0c1219;
+    --desk: #131b27;
+    --desk-dot: #26344a;
+    --ink: #e8e4d8;
+    --muted: #a4aeba;
+    --line: #3d4d61;
+    --card-border: #4e6a58;
+    --rule: rgb(127 208 162 / 8%);
+    --link: #7fd0a2;
+    --link-hover: #f0a893;
+    --field: #232f40;
+    --focus: #8ab6ff;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  font-family: var(--font);
+  color: var(--ink);
+  background: var(--desk);
+  font-synthesis: none;
+}
+
+body {
+  min-height: 100vh;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--desk);
+  background-image: radial-gradient(var(--desk-dot) 0.6px, transparent 0.6px);
+  background-size: 12px 12px;
+  font-size: 1.125rem;
+  line-height: 1.75;
+}
+
+a {
+  color: var(--link);
+  text-underline-offset: 0.18em;
+}
+
+a:hover {
+  color: var(--link-hover);
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.wrap {
+  width: min(100% - 2rem, 46rem);
+  margin-inline: auto;
+}
+
+.skip-link {
+  position: absolute;
+  top: 0.5rem;
+  left: 0.5rem;
+  padding: 0.4rem 0.8rem;
+  background: var(--paper);
+  transform: translateY(-200%);
+}
+
+.skip-link:focus {
+  transform: none;
+}
+
+.site-header {
+  border-bottom: 3px dashed #a79a7a;
+  background: var(--paper);
+}
+
+.header-inner {
+  min-height: 76px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1.2rem;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  color: var(--ink);
+  font-size: 1.2rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.brand-mark {
+  width: 2.15rem;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  border: 2px solid var(--on-yellow);
+  border-radius: 44% 56% 51% 49%;
+  color: var(--on-yellow);
+  background: var(--yellow);
+  font-family: Georgia, serif;
+  font-size: 1.25rem;
+  transform: rotate(-5deg);
+}
+
+.header-inner nav {
+  display: flex;
+  gap: 1.1rem;
+  font-size: 1rem;
+}
+
+main {
+  flex: 1;
+  padding-block: 2rem 3rem;
+}
+
+.card {
+  margin-block-end: 1.6rem;
+  padding: clamp(1.15rem, 4vw, 1.7rem);
+  border: 2px solid var(--card-border);
+  border-radius: 1.15rem 0.75rem 1rem 0.6rem;
+  background: var(--paper);
+  box-shadow: 5px 6px 0 var(--paper-shadow);
+  overflow-wrap: anywhere;
+}
+
+.intro {
+  background:
+    repeating-linear-gradient(to bottom, transparent 0, transparent 1.9rem, var(--rule) 1.93rem, transparent 1.98rem),
+    var(--paper);
+  transform: rotate(-0.25deg);
+}
+
+.post-card:nth-child(even) {
+  border-radius: 0.7rem 1.1rem 0.6rem 1rem;
+}
+
+h1,
+h2,
+h3 {
+  margin-block: 0 0.4rem;
+  line-height: 1.25;
+}
+
+h1 {
+  font-size: clamp(1.7rem, 5vw, 2.2rem);
+}
+
+.post-card h2 {
+  font-size: 1.4rem;
+}
+
+.post-card h2 a {
+  color: var(--ink);
+  text-decoration-color: var(--yellow);
+  text-decoration-thickness: 0.2em;
+}
+
+.card p:last-child {
+  margin-block-end: 0;
+}
+
+.meta {
+  margin-block: 0 0.6rem;
+  color: var(--muted);
+  font-size: 0.95rem;
+}
+
+.prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.6rem;
+}
+
+.prose blockquote {
+  margin-inline: 0;
+  padding-inline-start: 1rem;
+  border-inline-start: 4px solid var(--yellow);
+  color: var(--muted);
+}
+
+.prose code {
+  padding: 0.1em 0.3em;
+  border-radius: 0.3rem;
+  background: var(--field);
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+.prose pre {
+  padding: 1rem;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  background: var(--field);
+  line-height: 1.5;
+}
+
+.prose pre code {
+  padding: 0;
+  background: none;
+}
+
+.back {
+  margin: 0;
+}
+
+.site-footer {
+  padding-block: 1.2rem;
+  border-top: 3px dashed #a79a7a;
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 0.95rem;
+  text-align: center;
+}
+
+.site-footer p {
+  margin: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .post-card {
+    transition: transform 0.15s ease;
+  }
+
+  .post-card:hover {
+    transform: rotate(-0.4deg) translateY(-2px);
+  }
+}

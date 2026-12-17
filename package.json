@@ -1,0 +1,33 @@
+{
+  "name": "wempos-blog",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Wempo's Blog: little notes from the desk behind the forum.",
+  "repository": "https://github.com/Wempo-s-Silly-Projects/wempos-blog",
+  "author": "ItsWempo",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18",
+    "npm": "please-use-pnpm",
+    "yarn": "please-use-pnpm",
+    "pnpm": "^12"
+  },
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "build": "node scripts/build.ts",
+    "dev": "pnpm build && wrangler dev",
+    "deploy": "pnpm build && wrangler deploy",
+    "test": "node --test \"tests/*.test.ts\"",
+    "typecheck": "tsc --noEmit",
+    "check": "pnpm typecheck && pnpm test"
+  },
+  "dependencies": {
+    "marked": "^18.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.0",
+    "typescript": "^7.0.0",
+    "wrangler": "^4.173.1"
+  }
+}

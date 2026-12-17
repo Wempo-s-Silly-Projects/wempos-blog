@@ -1,0 +1,16 @@
+# Same supply-chain guard rails as the forum (see its pnpm-workspace.yaml).
+engineStrict: true
+strictDepBuilds: true
+allowBuilds:
+  esbuild: true # wrangler's bundler downloads its platform binary
+  workerd: true # the runtime wrangler dev runs on
+  sharp: false # optional image lib miniflare pulls in; the blog doesn't need it
+minimumReleaseAge: 10080
+trustPolicy: no-downgrade
+trustPolicyIgnoreAfter: 43200
+# Exact pins only; mirrors the forum's exclusions for the same wrangler line.
+minimumReleaseAgeExclude:
+  - '@cloudflare/workers-utils@0.64.0'
+  - miniflare@5.20261208.1
+  - wrangler@4.173.1
+minimumReleaseAgeExcludePrune: true
