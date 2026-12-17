@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 ItsWempo
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Code owners (https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners).
+# Changes to these paths ask Wempo for review.
+
+/.github/                       @ItsWempo
+/package.json                   @ItsWempo
+/pnpm-lock.yaml                 @ItsWempo
+/pnpm-workspace.yaml            @ItsWempo
+/wrangler.jsonc                 @ItsWempo
+/migrations/                    @ItsWempo
+/src/                           @ItsWempo
+/scripts/                       @ItsWempo
