@@ -5,11 +5,23 @@
 little notes from the desk behind [Wempo's Forum](https://wempos-forum.com/), live at
 **https://blog.wempos-forum.com**.
 
-It's a static site: markdown posts in `posts/`, turned into HTML by a small
-TypeScript build script, served by a Cloudflare Worker that only serves files
-(Free plan, no Worker code runs, zero JavaScript in the pages).
+It's a static site: markdown posts from `posts/` and from the blog's own D1,
+turned into HTML by a small TypeScript build script and served as static
+files (Free plan, zero JavaScript in the pages). Worker code only runs for
+`/` (the sign-in ticket) and `/admin`, so reading the blog costs no Worker
+requests.
 
-## write a post
+## write a post in the browser (employees)
+
+Sign in at **https://blog.wempos-forum.com/admin** with Wempo Accounts (owner
+or admin only). Write in markdown, hit **preview** to see the real page,
+**save draft** to keep it private, **publish** to put it live. Publishing
+asks Workers Builds to rebuild the site (about a minute); the list shows
+whether each post is live yet, and offers a retry if a rebuild didn't go out.
+These posts live in the blog's D1 (`wempo-blog-data`); raw HTML in them is
+shown as text.
+
+## write a post in the repo
 
 1. Add `posts/YYYY-MM-DD-your-slug.md`:
 

@@ -1,14 +1,42 @@
-// Wempo's Blog: a static-assets-only Worker on the Free plan. No Worker code
-// runs, so page views don't count against the account's daily request cap.
+// Wempo's Blog on the Free plan (NO Workers Paid). Readers get static files,
+// which cost no Worker requests; the Worker only runs for "/" (to catch the
+// Wempo Accounts sign-in ticket) and the employee-only /admin editor.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "wempos-blog",
+  "main": "src/worker.ts",
   "compatibility_date": "2026-12-01",
   "assets": {
     "directory": "./dist",
+    "binding": "ASSETS",
     "not_found_handling": "404-page",
-    "html_handling": "auto-trailing-slash"
+    "html_handling": "auto-trailing-slash",
+    "run_worker_first": ["/", "/admin", "/admin/*"]
   },
+  "d1_databases": [
+    {
+      "binding": "BLOG_DB",
+      "database_name": "wempo-blog-data",
+      // Created 2026-12-17 (Wempo: "make it have its own d1").
+      "database_id": "c0b430e5-5033-46d6-8777-9f040da19939",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Employee sign-in: Wempo Accounts redeems the ?wt= ticket over this
+  // binding. RELAY_TOKEN is a secret shared with accounts, wempos-forum,
+  // wempos-forum-beta and wempos-chat-beta: rotate it on all five together.
+  "services": [{ "binding": "ACCOUNTS_WORKER", "service": "accounts" }],
+  "vars": {
+    "ACCOUNTS_ORIGIN": "https://accounts.wempos-forum.com",
+    "RELAY_WORKER_NAME": "wempos-blog"
+  },
+  // Free rate limiting (namespace ids are unique per account; the forum
+  // uses 141xxx-143xxx).
+  "ratelimits": [
+    { "name": "SIGNIN_LIMITER", "namespace_id": "150001", "simple": { "limit": 10, "period": 60 } },
+    { "name": "WRITE_LIMITER", "namespace_id": "150002", "simple": { "limit": 30, "period": 60 } }
+  ],
+  "observability": { "enabled": true },
   "routes": [{ "pattern": "blog.wempos-forum.com", "custom_domain": true }],
   "workers_dev": false,
   "preview_urls": false

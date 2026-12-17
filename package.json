@@ -16,8 +16,9 @@
   "packageManager": "pnpm@12.29.0",
   "scripts": {
     "build": "node scripts/build.ts",
-    "dev": "pnpm build && wrangler dev",
-    "deploy": "pnpm build && wrangler deploy",
+    "db:local": "wrangler d1 migrations apply wempo-blog-data --local",
+    "dev": "pnpm db:local && BLOG_D1=local node scripts/build.ts && wrangler dev",
+    "deploy": "wrangler d1 migrations apply wempo-blog-data --remote && BLOG_D1=remote node scripts/build.ts && wrangler deploy",
     "test": "node --test \"tests/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "check": "pnpm typecheck && pnpm test"

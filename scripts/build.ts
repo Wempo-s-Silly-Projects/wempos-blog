@@ -18,44 +18,30 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 ItsWempo
 
-// Turns posts/*.md into a static site in dist/: one page per post (plus its
+// Turns the posts into a static site in dist/: one page per post (plus its
 // raw markdown for agents), the home page, RSS, sitemap, robots, llms.txt and
-// the _headers file. Run with `pnpm build`; Node strips the types itself.
+// the _headers file. Posts come from posts/*.md in the repo and, when
+// BLOG_D1 is "remote" or "local", from the published rows of the blog's D1
+// (written in /admin). Run with `pnpm build`; Node strips the types itself.
 
+import { execFileSync } from "node:child_process";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Marked } from "marked";
+import { SITE, escapeHtml, markdownCopy, page, postArticle, prettyDate, renderMarkdown } from "../src/html.ts";
 
-export const SITE = {
-  url: "https://blog.wempos-forum.com",
-  name: "Wempo's Blog",
-  tagline: "little notes from the desk behind the forum",
-  author: "Wempo",
-  forum: "https://wempos-forum.com",
-  source: "https://github.com/Wempo-s-Silly-Projects/wempos-blog",
-  lang: "en",
-} as const;
+export { SITE, escapeHtml, prettyDate };
 
 export interface Post {
   slug: string;
   title: string;
-  date: string; // YYYY-MM-DD, from the file name
+  date: string; // YYYY-MM-DD
   summary: string;
   markdown: string;
   html: string;
 }
 
+export const D1_DATABASE = "wempo-blog-data";
 const FILE_NAME = /^(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
-const marked = new Marked({ gfm: true });
-
-export function escapeHtml(text: string): string {
-  return text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
 
 // Front matter is a few `key: value` lines between `---` fences. Values may
 // be wrapped in double quotes; nothing nested, so no YAML library needed.
@@ -73,68 +59,47 @@ export function parsePost(fileName: string, source: string): Post | null {
   if (meta.draft === "true") return null;
   if (!meta.title) throw new Error(`${fileName}: needs a title`);
   const markdown = match[2].trim();
+  return { slug: name[2], date: name[1], title: meta.title, summary: meta.summary ?? "", markdown, html: renderMarkdown(markdown) };
+}
+
+export interface D1PostRow {
+  slug: string;
+  title: string;
+  summary: string;
+  body: string;
+  published_on: string;
+}
+
+export function postFromRow(row: D1PostRow): Post {
   return {
-    slug: name[2],
-    date: name[1],
-    title: meta.title,
-    summary: meta.summary ?? "",
-    markdown,
-    html: marked.parse(markdown, { async: false }),
+    slug: row.slug,
+    title: row.title,
+    date: row.published_on,
+    summary: row.summary,
+    markdown: row.body,
+    html: renderMarkdown(row.body),
   };
 }
 
-export function prettyDate(date: string): string {
-  return new Date(`${date}T12:00:00Z`)
-    .toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })
-    .toLowerCase();
+// Reads the published posts out of D1 with wrangler (in Workers Builds the
+// build token signs in). `local` reads wrangler dev's local copy instead.
+export function loadD1Posts(mode: string | undefined): Post[] {
+  if (mode !== "remote" && mode !== "local") return [];
+  const output = execFileSync(
+    "pnpm",
+    [
+      "exec", "wrangler", "d1", "execute", D1_DATABASE, `--${mode}`, "--json", "--command",
+      "SELECT slug, title, summary, body, published_on FROM posts WHERE status = 'published' AND published_on IS NOT NULL",
+    ],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] },
+  );
+  const parsed: unknown = JSON.parse(output);
+  const rows = Array.isArray(parsed) ? (parsed[0] as { results?: D1PostRow[] })?.results : undefined;
+  if (!Array.isArray(rows)) throw new Error("couldn't read posts from D1");
+  return rows.map(postFromRow);
 }
 
 const postUrl = (post: Post) => `${SITE.url}/posts/${post.slug}/`;
-
-function page(opts: { title: string; description: string; path: string; body: string; head?: string }): string {
-  const fullTitle = opts.title === SITE.name ? SITE.name : `${opts.title} · ${SITE.name}`;
-  return `<!doctype html>
-<html lang="${SITE.lang}">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(fullTitle)}</title>
-<meta name="description" content="${escapeHtml(opts.description)}">
-<link rel="canonical" href="${SITE.url}${opts.path}">
-<link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="preload" href="/fonts/comic-neue-regular.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/style.css">
-<link rel="alternate" type="application/rss+xml" title="${escapeHtml(SITE.name)}" href="/feed.xml">
-<meta property="og:site_name" content="${escapeHtml(SITE.name)}">
-<meta property="og:title" content="${escapeHtml(opts.title)}">
-<meta property="og:description" content="${escapeHtml(opts.description)}">
-<meta property="og:url" content="${SITE.url}${opts.path}">
-<meta name="theme-color" content="#f7efdc" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#131b27" media="(prefers-color-scheme: dark)">
-${opts.head ?? ""}</head>
-<body>
-<a class="skip-link" href="#main">skip to the posts</a>
-<header class="site-header">
-  <div class="wrap header-inner">
-    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">W</span><span>${escapeHtml(SITE.name)}</span></a>
-    <nav aria-label="Blog">
-      <a href="/feed.xml">rss</a>
-      <a href="${SITE.forum}/">the forum</a>
-    </nav>
-  </div>
-</header>
-<main id="main" class="wrap">
-${opts.body}
-</main>
-<footer class="site-footer">
-  <div class="wrap">
-    <p>made with love + markdown · AGPL-3.0 · <a href="${SITE.source}">source on GitHub</a> · <a href="${SITE.forum}/">back to the forum</a></p>
-  </div>
-</footer>
-</body>
-</html>
-`;
-}
 
 function postCard(post: Post): string {
   return `<article class="card post-card">
@@ -181,15 +146,7 @@ export function renderPost(post: Post): string {
 <meta property="og:type" content="article">
 <script type="application/ld+json">${jsonLd}</script>
 `,
-    body: `<article class="card post">
-  <header>
-    <h1>${escapeHtml(post.title)}</h1>
-    <p class="meta"><time datetime="${post.date}">${prettyDate(post.date)}</time> · by ${escapeHtml(SITE.author)}</p>
-  </header>
-  <div class="prose">
-${post.html}
-  </div>
-</article>
+    body: `${postArticle(post)}
 <p class="back"><a href="/">← all posts</a></p>`,
   });
 }
@@ -251,11 +208,13 @@ export const ROBOTS = `# ${SITE.name}: everyone's welcome to read.
 User-agent: *
 Content-Signal: search=yes, ai-input=yes, ai-train=no
 Allow: /
+Disallow: /admin
 
 Sitemap: ${SITE.url}/sitemap.xml
 `;
 
-// Pages ship zero JavaScript, so the policy can stay this tight.
+// Pages ship zero JavaScript, so the policy can stay this tight. (/admin
+// pages come from the Worker, which sets its own headers.)
 export const HEADERS = `/*
   Content-Security-Policy: default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' data: https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
@@ -267,20 +226,31 @@ export const HEADERS = `/*
   Cache-Control: public, max-age=31536000, immutable
 `;
 
-export async function loadPosts(dir: string): Promise<Post[]> {
+export async function loadRepoPosts(dir: string): Promise<Post[]> {
   const names = (await readdir(dir)).filter((name) => name.endsWith(".md"));
   const posts: Post[] = [];
   for (const name of names) {
     const post = parsePost(name, await readFile(join(dir, name), "utf8"));
     if (post) posts.push(post);
   }
-  if (new Set(posts.map((post) => post.slug)).size !== posts.length) throw new Error("two posts share a slug");
+  return posts;
+}
+
+// Newest first. Two posts with one slug would overwrite each other, so
+// that stops the build instead.
+export function mergePosts(...groups: Post[][]): Post[] {
+  const posts = groups.flat();
+  const seen = new Set<string>();
+  for (const post of posts) {
+    if (seen.has(post.slug)) throw new Error(`two posts share the slug "${post.slug}"`);
+    seen.add(post.slug);
+  }
   return posts.sort((a, b) => b.date.localeCompare(a.date) || a.slug.localeCompare(b.slug));
 }
 
-export async function build(root: string): Promise<number> {
+export async function build(root: string, d1Mode?: string): Promise<number> {
   const out = join(root, "dist");
-  const posts = await loadPosts(join(root, "posts"));
+  const posts = mergePosts(await loadRepoPosts(join(root, "posts")), loadD1Posts(d1Mode));
   await rm(out, { recursive: true, force: true });
   await cp(join(root, "static"), out, { recursive: true });
   const files: Record<string, string> = {
@@ -299,7 +269,7 @@ export async function build(root: string): Promise<number> {
   };
   for (const post of posts) {
     files[`posts/${post.slug}/index.html`] = renderPost(post);
-    files[`posts/${post.slug}/index.md`] = `# ${post.title}\n\n${post.markdown}\n`;
+    files[`posts/${post.slug}/index.md`] = markdownCopy(post);
   }
   for (const [path, body] of Object.entries(files)) {
     const target = join(out, path);
@@ -310,6 +280,6 @@ export async function build(root: string): Promise<number> {
 }
 
 if (import.meta.main) {
-  const count = await build(join(import.meta.dirname, ".."));
+  const count = await build(join(import.meta.dirname, ".."), process.env.BLOG_D1);
   console.log(`built ${count} post(s) into dist/`);
 }

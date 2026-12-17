@@ -299,3 +299,100 @@ h1 {
     transform: rotate(-0.4deg) translateY(-2px);
   }
 }
+
+/* /admin: the employee editor (plain forms, no scripts). */
+.editor label {
+  display: block;
+  margin-block-end: 1rem;
+  font-weight: 700;
+}
+
+.editor small {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.editor input,
+.editor textarea {
+  width: 100%;
+  margin-block-start: 0.3rem;
+  padding: 0.55rem 0.8rem;
+  border: 2px solid var(--line);
+  border-radius: 0.45rem;
+  color: var(--ink);
+  background: var(--field);
+  font: inherit;
+  font-weight: 400;
+}
+
+.editor textarea {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 0.95rem;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-block-start: 1rem;
+}
+
+button,
+.button {
+  display: inline-block;
+  padding: 0.5rem 1rem;
+  border: 2px solid var(--on-yellow);
+  border-radius: 0.45rem 0.65rem 0.4rem 0.55rem;
+  color: var(--on-yellow);
+  background: var(--paper);
+  font: inherit;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+button.primary,
+.button.primary {
+  background: var(--yellow);
+}
+
+button:hover,
+.button:hover {
+  color: var(--on-yellow);
+  background: #e9d9a7;
+}
+
+.notice {
+  padding: 0.6rem 0.9rem;
+  border: 2px dashed var(--line);
+  border-radius: 0.6rem;
+  background: var(--field);
+}
+
+.notice.error {
+  border-color: #b86353;
+}
+
+.admin-posts {
+  padding-inline-start: 1.2rem;
+}
+
+.admin-posts li {
+  margin-block-end: 0.5rem;
+}
+
+.admin-posts .meta {
+  display: block;
+  margin: 0;
+}
+
+.danger {
+  border-style: dashed;
+}
+
+.danger label {
+  display: block;
+  margin-block-end: 0.6rem;
+}

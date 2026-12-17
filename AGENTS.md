@@ -4,8 +4,11 @@
 
 - pnpm/pnpx only, never npm/npx. Ship only with `pnpm run deploy`.
 - Free plan only: NO Workers Paid, ever. Keep the Worker assets-only (no `main`,
-  no `run_worker_first`) so page views never count against the account's
-  daily Worker request cap, which the forum shares.
+  no `run_worker_first` beyond `/` and `/admin*`) so page views never count
+  against the account's daily Worker request cap, which the forum shares.
+- RELAY_TOKEN is shared with accounts, wempos-forum, wempos-forum-beta and
+  wempos-chat-beta: rotate it on all five together, never print it.
+- Wempo Accounts' main auto-deploys PRODUCTION: changes there need Wempo's OK.
 - No client JavaScript and no `innerHTML`; the CSP in `scripts/build.ts` is `default-src 'none'`.
 - Everything is AGPL-3.0-or-later; `.ts`/`.css` files carry the licence header
   and SPDX lines. Third-party code must be AGPL-compatible.
