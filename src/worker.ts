@@ -363,7 +363,7 @@ async function listPage(env: Env, url: URL, session: Session): Promise<Response>
   <h1>hi ${escapeHtml(session.account.username)}!</h1>
   ${notice ? `<p class="notice" role="status">${escapeHtml(notice)}</p>` : ""}
   <p><a class="button primary" href="/admin/new">write a new post</a></p>
-  ${rows ? `<ul class="admin-posts">${rows}</ul>` : "<p>no posts in here yet. the ones in the repo's posts/ folder don't show up here.</p>"}
+  ${rows ? `<ul class="admin-posts">${rows}</ul>` : "<p>no posts in here yet. hit write a new post up there to start the first one!</p>"}
   <div class="actions">
     ${anyStuck ? `<form method="post" action="/admin/rebuild"><input type="hidden" name="csrf" value="${session.csrf}"><button>retry the rebuild</button></form>` : ""}
     <form method="post" action="/admin/signout"><input type="hidden" name="csrf" value="${session.csrf}"><button>sign out</button></form>

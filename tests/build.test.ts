@@ -26,7 +26,8 @@ import {
   HEADERS,
   build,
   escapeHtml,
-  parsePost,
+  postFromRow,
+  sortPosts,
   prettyDate,
   renderFeed,
   renderHome,
@@ -35,27 +36,30 @@ import {
 } from "../scripts/build.ts";
 
 const root = join(import.meta.dirname, "..");
-const sample = `---\ntitle: "a <b> & c"\nsummary: hi there\n---\nhello **world**\n`;
+const row = { slug: "my-post", title: "a <b> & c", summary: "hi there", body: "hello **world**", published_on: "2026-01-02" };
 
-test("parsePost reads front matter, date and slug from the file name", () => {
-  const post = parsePost("2026-01-02-my-post.md", sample);
-  assert.ok(post);
+test("postFromRow turns a D1 row into a post", () => {
+  const post = postFromRow(row);
   assert.equal(post.slug, "my-post");
   assert.equal(post.date, "2026-01-02");
   assert.equal(post.title, "a <b> & c");
   assert.equal(post.summary, "hi there");
+  assert.equal(post.markdown, "hello **world**");
   assert.match(post.html, /<strong>world<\/strong>/);
 });
 
-test("parsePost skips drafts and rejects bad names or missing titles", () => {
-  assert.equal(parsePost("2026-01-02-x.md", "---\ntitle: x\ndraft: true\n---\nbody"), null);
-  assert.throws(() => parsePost("my-post.md", sample), /YYYY-MM-DD/);
-  assert.throws(() => parsePost("2026-01-02-x.md", "no front matter"), /front matter/);
-  assert.throws(() => parsePost("2026-01-02-x.md", "---\nsummary: s\n---\nbody"), /title/);
+test("sortPosts puts the newest first and refuses two posts with one slug", () => {
+  const older = postFromRow({ ...row, slug: "older", published_on: "2026-01-01" });
+  assert.deepEqual(sortPosts([older, postFromRow(row)]).map((p) => p.slug), ["my-post", "older"]);
+  assert.throws(() => sortPosts([postFromRow(row), postFromRow(row)]), /share the slug/);
+});
+
+test("the build won't run without D1", async () => {
+  await assert.rejects(build(root, undefined), /BLOG_D1/);
 });
 
 test("titles are escaped everywhere they're printed", () => {
-  const post = parsePost("2026-01-02-my-post.md", sample)!;
+  const post = postFromRow(row);
   for (const html of [renderHome([post]), renderPost(post), renderFeed([post])]) {
     assert.ok(!html.includes("a <b> & c"));
     assert.ok(html.includes(escapeHtml("a <b> & c")));
@@ -64,13 +68,13 @@ test("titles are escaped everywhere they're printed", () => {
 
 test("dates read nicely and feed/sitemap use absolute URLs", () => {
   assert.equal(prettyDate("2026-12-17"), "dec 17, 2026");
-  const post = parsePost("2026-01-02-my-post.md", sample)!;
+  const post = postFromRow(row);
   assert.match(renderFeed([post]), /<link>https:\/\/blog\.wempos-forum\.com\/posts\/my-post\/<\/link>/);
   assert.match(renderSitemap([post]), /<loc>https:\/\/blog\.wempos-forum\.com\/posts\/my-post\/<\/loc>/);
 });
 
 test("pages ship no script that runs, so the strict CSP holds", () => {
-  const post = parsePost("2026-01-02-my-post.md", sample)!;
+  const post = postFromRow(row);
   for (const html of [renderHome([post]), renderPost(post)]) {
     const scripts = html.match(/<script[^>]*>/g) ?? [];
     assert.ok(scripts.every((tag) => tag === '<script type="application/ld+json">'));
@@ -79,8 +83,8 @@ test("pages ship no script that runs, so the strict CSP holds", () => {
 });
 
 test("build writes every page, feed and agent file", async () => {
-  const count = await build(root);
-  assert.ok(count >= 1);
+  const count = await build(root, [postFromRow(row), postFromRow({ ...row, slug: "second", published_on: "2026-01-03" })]);
+  assert.equal(count, 2);
   const dist = join(root, "dist");
   for (const file of ["index.html", "404.html", "feed.xml", "sitemap.xml", "robots.txt", "llms.txt", "_headers", "style.css"]) {
     assert.ok((await readFile(join(dist, file), "utf8")).length > 0, file);

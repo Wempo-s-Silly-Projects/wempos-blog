@@ -5,8 +5,8 @@
 little notes from the desk behind [Wempo's Forum](https://wempos-forum.com/), live at
 **https://blog.wempos-forum.com**.
 
-It's a static site: markdown posts from `posts/` and from the blog's own D1,
-turned into HTML by a small TypeScript build script and served as static
+It's a static site: markdown posts that live in the blog's own D1
+(`wempo-blog-data`, the only place posts are kept), turned into HTML by a small TypeScript build script and served as static
 files (Free plan, zero JavaScript in the pages). Worker code only runs for
 `/` (the sign-in ticket) and `/admin`, so reading the blog costs no Worker
 requests.
@@ -21,21 +21,14 @@ whether each post is live yet, and offers a retry if a rebuild didn't go out.
 These posts live in the blog's D1 (`wempo-blog-data`); raw HTML in them is
 shown as text.
 
-## write a post in the repo
+## where posts live
 
-1. Add `posts/YYYY-MM-DD-your-slug.md`:
-
-   ```markdown
-   ---
-   title: "your title"
-   summary: "one line for the post list, RSS and search results"
-   ---
-   the post, in markdown.
-   ```
-
-   Add `draft: true` to keep it out of the build.
-2. `pnpm build` (or `pnpm dev` for a local preview at http://localhost:8787).
-3. Push to `main`. Cloudflare Workers Builds runs `pnpm run deploy` and the post is live.
+Every post is a row in D1's `posts` table; there's no `posts/` folder any
+more. The two posts that started in the repo were moved in by
+`migrations/0002_import_repo_posts.sql`, keeping their dates and links.
+Write and edit posts in `/admin`. `pnpm build` and `pnpm dev` read the local
+D1 copy (empty until you add posts there); `pnpm run deploy` reads the real
+one and refuses to ship if it comes back empty.
 
 ## what the build makes
 

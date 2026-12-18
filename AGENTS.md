@@ -12,7 +12,8 @@
 - No client JavaScript and no `innerHTML`; the CSP in `scripts/build.ts` is `default-src 'none'`.
 - Everything is AGPL-3.0-or-later; `.ts`/`.css` files carry the licence header
   and SPDX lines. Third-party code must be AGPL-compatible.
-- Posts are `posts/YYYY-MM-DD-slug.md` with `title` + `summary` front matter.
+- Posts live only in D1 (`wempo-blog-data`, table `posts`), written in
+  `/admin`. Stay on D1 (Wempo, 12-18): no repo post files, no other database.
   Write them in Wempo's voice: casual, warm, lowercase where it fits.
 - Never commit `.dev.vars`, `.env` or secrets.
 - Run `pnpm check` before pushing.
