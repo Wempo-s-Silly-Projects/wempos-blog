@@ -22,31 +22,11 @@
 
 /* The forum's paper-on-a-desk look (colours from wempos-forum
    public/styles.css). Comic Neue is OFL-1.1, same files the forum serves. */
-@font-face {
-  font-family: "Comic Neue";
-  src: url("/fonts/comic-neue-regular.woff2") format("woff2");
-  font-weight: 400;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Comic Neue";
-  src: url("/fonts/comic-neue-regular-italic.woff2") format("woff2");
-  font-weight: 400;
-  font-style: italic;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Comic Neue";
-  src: url("/fonts/comic-neue-bold.woff2") format("woff2");
-  font-weight: 700;
-  font-display: swap;
-}
 
 :root {
   color-scheme: light dark;
-  --font: "Comic Neue", "Comic Sans MS", "Chalkboard SE", "Trebuchet MS", "Segoe UI", system-ui, sans-serif;
+  --forum-font: "Comic Sans MS", "Comic Sans", "Comic Neue", "Comic Relief", "Chalkboard SE", "Trebuchet MS", "Segoe UI", "Noto Sans Ethiopic", "Kefa", "Nyala", "Ebrima", "Forum Historic", "Forum Unifont", "Forum Last Resort", cursive;
+  font-family: var(--forum-font);
   --paper: #fffaf0;
   --paper-shadow: #e5d7bc;
   --desk: #f7efdc;
