@@ -3,7 +3,7 @@
 version = 1
 
 [[annotations]]
-path = ["posts/**", "static/favicon.svg", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.json", "wrangler.jsonc", ".gitignore"]
+path = ["static/favicon.svg", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.json", "wrangler.jsonc", ".gitignore", "SECURITY.md"]
 SPDX-FileCopyrightText = "2026 ItsWempo"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 

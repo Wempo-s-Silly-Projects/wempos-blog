@@ -20,12 +20,12 @@
 
 // Turns the posts into a static site in dist/: one page per post (plus its
 // raw markdown for agents), the home page, RSS, sitemap, robots, llms.txt and
-// the _headers file. Posts come from posts/*.md in the repo and, when
-// BLOG_D1 is "remote" or "local", from the published rows of the blog's D1
-// (written in /admin). Run with `pnpm build`; Node strips the types itself.
+// the _headers file. Posts live only in the blog's D1 (written in /admin):
+// BLOG_D1=remote reads the real database, BLOG_D1=local wrangler dev's copy.
+// Run with `pnpm build`; Node strips the types itself.
 
 import { execFileSync } from "node:child_process";
-import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SITE, escapeHtml, markdownCopy, page, postArticle, prettyDate, renderMarkdown } from "../src/html.ts";
 
@@ -41,26 +41,6 @@ export interface Post {
 }
 
 export const D1_DATABASE = "wempo-blog-data";
-const FILE_NAME = /^(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
-
-// Front matter is a few `key: value` lines between `---` fences. Values may
-// be wrapped in double quotes; nothing nested, so no YAML library needed.
-// Returns null for drafts.
-export function parsePost(fileName: string, source: string): Post | null {
-  const name = FILE_NAME.exec(fileName);
-  if (!name) throw new Error(`${fileName}: name it YYYY-MM-DD-some-slug.md`);
-  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(source);
-  if (!match) throw new Error(`${fileName}: missing --- front matter ---`);
-  const meta: Record<string, string> = {};
-  for (const line of match[1].split(/\r?\n/)) {
-    const pair = /^([a-z]+):\s*(.*)$/.exec(line.trim());
-    if (pair) meta[pair[1]] = pair[2].replace(/^"(.*)"$/, "$1");
-  }
-  if (meta.draft === "true") return null;
-  if (!meta.title) throw new Error(`${fileName}: needs a title`);
-  const markdown = match[2].trim();
-  return { slug: name[2], date: name[1], title: meta.title, summary: meta.summary ?? "", markdown, html: renderMarkdown(markdown) };
-}
 
 export interface D1PostRow {
   slug: string;
@@ -84,7 +64,7 @@ export function postFromRow(row: D1PostRow): Post {
 // Reads the published posts out of D1 with wrangler (in Workers Builds the
 // build token signs in). `local` reads wrangler dev's local copy instead.
 export function loadD1Posts(mode: string | undefined): Post[] {
-  if (mode !== "remote" && mode !== "local") return [];
+  if (mode !== "remote" && mode !== "local") throw new Error('posts live in D1: set BLOG_D1 to "remote" or "local"');
   const output = execFileSync(
     "pnpm",
     [
@@ -96,6 +76,9 @@ export function loadD1Posts(mode: string | undefined): Post[] {
   const parsed: unknown = JSON.parse(output);
   const rows = Array.isArray(parsed) ? (parsed[0] as { results?: D1PostRow[] })?.results : undefined;
   if (!Array.isArray(rows)) throw new Error("couldn't read posts from D1");
+  // An empty answer from the real database is far likelier a wrong database
+  // or a hiccup than every post unpublished, so don't ship an empty blog.
+  if (mode === "remote" && rows.length === 0) throw new Error("D1 returned no published posts; not shipping an empty blog");
   return rows.map(postFromRow);
 }
 
@@ -226,20 +209,10 @@ export const HEADERS = `/*
   Cache-Control: public, max-age=31536000, immutable
 `;
 
-export async function loadRepoPosts(dir: string): Promise<Post[]> {
-  const names = (await readdir(dir)).filter((name) => name.endsWith(".md"));
-  const posts: Post[] = [];
-  for (const name of names) {
-    const post = parsePost(name, await readFile(join(dir, name), "utf8"));
-    if (post) posts.push(post);
-  }
-  return posts;
-}
-
 // Newest first. Two posts with one slug would overwrite each other, so
-// that stops the build instead.
-export function mergePosts(...groups: Post[][]): Post[] {
-  const posts = groups.flat();
+// that stops the build instead (D1's UNIQUE slug should already prevent it).
+export function sortPosts(list: Post[]): Post[] {
+  const posts = [...list];
   const seen = new Set<string>();
   for (const post of posts) {
     if (seen.has(post.slug)) throw new Error(`two posts share the slug "${post.slug}"`);
@@ -248,9 +221,10 @@ export function mergePosts(...groups: Post[][]): Post[] {
   return posts.sort((a, b) => b.date.localeCompare(a.date) || a.slug.localeCompare(b.slug));
 }
 
-export async function build(root: string, d1Mode?: string): Promise<number> {
+// `source` is a BLOG_D1 mode, or the posts themselves (tests).
+export async function build(root: string, source: string | undefined | Post[]): Promise<number> {
   const out = join(root, "dist");
-  const posts = mergePosts(await loadRepoPosts(join(root, "posts")), loadD1Posts(d1Mode));
+  const posts = sortPosts(Array.isArray(source) ? source : loadD1Posts(source));
   await rm(out, { recursive: true, force: true });
   await cp(join(root, "static"), out, { recursive: true });
   const files: Record<string, string> = {
