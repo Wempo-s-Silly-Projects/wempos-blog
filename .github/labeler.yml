@@ -1,0 +1,61 @@
+# Labels for pull requests by the files they touch (actions/labeler, run by
+# .github/workflows/labeler.yml).
+# Adapted from Discourse's .github/labeler.yml
+# (https://github.com/discourse/discourse, GPL-2.0-or-later). Discourse labels
+# each bundled plugin; the forum labels its feature areas, plus any
+# Discourse-style plugin or theme.
+
+plugins:
+  - changed-files:
+      - any-glob-to-any-file: plugins/**/*
+
+themes:
+  - changed-files:
+      - any-glob-to-any-file: themes/**/*
+
+chat:
+  - changed-files:
+      - any-glob-to-any-file:
+          - api/chat*.mjs
+          - public/js/chat*.js
+
+moderation:
+  - changed-files:
+      - any-glob-to-any-file:
+          - api/moderation*.mjs
+          - api/core/cases.mjs
+          - public/js/desk/**/*
+
+captcha:
+  - changed-files:
+      - any-glob-to-any-file:
+          - anubis/**/*
+          - api/core/anubis.ts
+          - api/core/captcha.ts
+          - scripts/build-anubis.ts
+
+migrations:
+  - changed-files:
+      - any-glob-to-any-file:
+          - migrations/**/*
+          - migrations-search/**/*
+
+i18n:
+  - changed-files:
+      - any-glob-to-any-file:
+          - public/locales/**/*
+          - public/js/i18n.js
+          - scripts/i18n-key.ts
+          - translator.yml
+
+dependencies:
+  - changed-files:
+      - any-glob-to-any-file:
+          - package.json
+          - pnpm-lock.yaml
+          - pnpm-workspace.yaml
+          - public/js/vendor-cdn.js
+
+ci:
+  - changed-files:
+      - any-glob-to-any-file: .github/**/*
