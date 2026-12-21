@@ -1,13 +1,27 @@
-# SPDX-FileCopyrightText: 2026 ItsWempo
-# SPDX-License-Identifier: AGPL-3.0-or-later
 # Code owners (https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners).
-# Changes to these paths ask Wempo for review.
+# Changes to these paths ask Wempo for review: they decide what runs in CI,
+# what gets installed, what ships and what touches the database.
 
+# CI and GitHub settings files
 /.github/                       @ItsWempo
+
+# Package manager and supply-chain config
 /package.json                   @ItsWempo
 /pnpm-lock.yaml                 @ItsWempo
 /pnpm-workspace.yaml            @ItsWempo
-/wrangler.jsonc                 @ItsWempo
+/.pnpmfile.cjs                  @ItsWempo
+
+# Cloudflare Worker config (beta on main, production on release)
+/wrangler.toml                  @ItsWempo
+/wrangler.example.toml          @ItsWempo
+
+# Database migrations
 /migrations/                    @ItsWempo
-/src/                           @ItsWempo
-/scripts/                       @ItsWempo
+/migrations-search/             @ItsWempo
+
+# Deploy and release scripts (`pnpm run deploy` builds Anubis first)
+/scripts/build-anubis.ts       @ItsWempo
+/scripts/migrate-local.ts      @ItsWempo
+/scripts/release-notes.ts      @ItsWempo
+/scripts/vendor-fetch.ts       @ItsWempo
+/scripts/vendor-importmap.ts   @ItsWempo
