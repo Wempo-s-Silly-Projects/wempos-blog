@@ -1,22 +1,46 @@
-# SPDX-FileCopyrightText: 2026 ItsWempo
-# SPDX-License-Identifier: AGPL-3.0-or-later
-# Keeps the pinned action SHAs and npm dependencies current (7-day wait
-# on both, matching pnpm-workspace.yaml minimumReleaseAge).
+# Dependency updates for Wempo's Forum.
+# Adapted from Discourse's .github/dependabot.yml
+# (https://github.com/discourse/discourse, GPL-2.0-or-later).
 version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
-    commit-message:
-      prefix: "ci"
+    # Same 7-day wait as npm: GitHub's default is 3 days (blog, 2026-07-23).
     cooldown:
       default-days: 7
+    commit-message:
+      prefix: "ci"
+    # Dependabot's own default is 3 days; match the npm/pnpm 7-day wait.
+    cooldown:
+      default-days: 7
+
   - package-ecosystem: "npm"
     directory: "/"
     schedule:
-      interval: "weekly"
+      interval: daily
+      time: "08:00"
+      timezone: America/New_York
     commit-message:
       prefix: "chore"
+    # Same 7-day wait as pnpm-workspace.yaml's minimumReleaseAge.
     cooldown:
       default-days: 7
+    open-pull-requests-limit: 10
+    versioning-strategy: increase
+    groups:
+      cloudflare:
+        patterns:
+          - "wrangler"
+          - "miniflare"
+          - "@cloudflare/*"
+      eslint:
+        patterns:
+          - "eslint"
+          - "@eslint/*"
+          - "globals"
+      stylelint:
+        patterns:
+          - "stylelint"
+          - "stylelint-*"
