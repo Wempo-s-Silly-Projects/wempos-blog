@@ -24,7 +24,7 @@
     "check": "pnpm typecheck && pnpm test"
   },
   "dependencies": {
-    "marked": "^18.0.0"
+    "marked": "^18.4.2"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
