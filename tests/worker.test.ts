@@ -32,7 +32,10 @@ const USER_TICKET = "b".repeat(64);
 
 function fakeD1(): { d1: D1Like; db: DatabaseSync } {
   const db = new DatabaseSync(":memory:");
-  db.exec(readFileSync(join(import.meta.dirname, "../migrations/0001_init.sql"), "utf8"));
+  // 0002 only imports old posts, so it's skipped to keep the posts table empty.
+  for (const file of ["0001_init.sql", "0003_session_recheck.sql"]) {
+    db.exec(readFileSync(join(import.meta.dirname, "../migrations", file), "utf8"));
+  }
   const d1: D1Like = {
     prepare(sql) {
       let values: SQLInputValue[] = [];
@@ -57,6 +60,18 @@ function fakeD1(): { d1: D1Like; db: DatabaseSync } {
   return { d1, db };
 }
 
+const REDEEM_KEY = "lab-key-blog-000000000000000000000000";
+
+interface FakeStatus {
+  userId: number;
+  username: string;
+  role: string;
+  banned: boolean;
+  authEpoch: number;
+}
+let accountsUsers: Map<number, FakeStatus>;
+let accountsCalls: { path: string; headers: Headers; body: Record<string, unknown> }[];
+let accountsDown: boolean;
 let assets: Map<string, string>;
 let hookCalls: number;
 let db: DatabaseSync;
@@ -66,6 +81,12 @@ const realFetch = globalThis.fetch;
 beforeEach(() => {
   assets = new Map([["/", "<h1>home</h1>"], ["/posts/welcome-to-the-blog/index.md", "# hi\n"]]);
   hookCalls = 0;
+  accountsCalls = [];
+  accountsDown = false;
+  accountsUsers = new Map([
+    [7, { userId: 7, username: "wempo", role: "owner", banned: false, authEpoch: 3 }],
+    [8, { userId: 8, username: "someone", role: "user", banned: false, authEpoch: 0 }],
+  ]);
   globalThis.fetch = async (input) => {
     assert.equal(String(input), "https://hook.test/deploy");
     hookCalls++;
@@ -83,17 +104,27 @@ beforeEach(() => {
     },
     ACCOUNTS_WORKER: {
       async fetch(request) {
-        assert.equal(request.headers.get("x-relay-token"), "relay-test");
-        assert.equal(request.headers.get("x-relay-worker"), "wempos-blog");
-        const { code } = (await request.json()) as { code: string };
-        if (code === GOOD_TICKET) return Response.json({ userId: 7, username: "wempo", role: "owner" });
-        if (code === USER_TICKET) return Response.json({ userId: 8, username: "someone", role: "user" });
-        return new Response("gone", { status: 410 });
+        const path = new URL(request.url).pathname;
+        const body = (await request.json()) as Record<string, unknown>;
+        accountsCalls.push({ path, headers: request.headers, body });
+        if (accountsDown) throw new Error("binding unavailable");
+        if (request.method !== "POST" || request.headers.get("x-redeem-key") !== REDEEM_KEY) {
+          return Response.json({ error: "forbidden" }, { status: 403 });
+        }
+        if (path === "/redeem") {
+          const user = body.code === GOOD_TICKET ? accountsUsers.get(7) : body.code === USER_TICKET ? accountsUsers.get(8) : undefined;
+          if (!user) return Response.json({ error: "gone" }, { status: 410 });
+          return Response.json({ userId: user.userId, username: user.username, role: user.role, authEpoch: user.authEpoch });
+        }
+        if (path === "/status") {
+          const user = accountsUsers.get(body.userId as number);
+          return user ? Response.json(user) : Response.json({ gone: true }, { status: 404 });
+        }
+        return Response.json({ error: "not found" }, { status: 404 });
       },
     },
     ACCOUNTS_ORIGIN: "https://accounts.wempos-forum.com",
-    RELAY_TOKEN: "relay-test",
-    RELAY_WORKER_NAME: "wempos-blog",
+    REDEEM_KEY,
     DEPLOY_HOOK_URL: "https://hook.test/deploy",
   };
 });
@@ -213,4 +244,133 @@ test("markdown can't smuggle in HTML or script links", () => {
 test("slugify makes tidy link names", () => {
   assert.equal(slugify("Héllo, Wörld! :3"), "hello-world-3");
   assert.match(slugify("!!!"), /^post-\d{4}-\d{2}-\d{2}$/);
+});
+
+// ---- Wempo Accounts ticket redeem + session re-check ----
+
+// Makes every session look like Accounts last confirmed it 6 minutes ago.
+const ageSessions = (): void => {
+  db.prepare("UPDATE sessions SET checked_at = ?").run(Math.floor(Date.now() / 1000) - 6 * 60);
+};
+const statusCalls = (): number => accountsCalls.filter((c) => c.path === "/status").length;
+
+test("ticket redeem goes to the TicketRedeem entrypoint with the blog's own key header", async () => {
+  await signIn();
+  assert.equal(accountsCalls.length, 1);
+  const [redeem] = accountsCalls;
+  assert.equal(redeem.path, "/redeem");
+  assert.equal(redeem.headers.get("x-redeem-key"), REDEEM_KEY);
+  assert.equal(redeem.headers.get("content-type"), "application/json");
+  assert.equal(redeem.headers.get("x-relay-token"), null);
+  assert.equal(redeem.headers.get("x-relay-worker"), null);
+  assert.deepEqual(redeem.body, { code: GOOD_TICKET });
+  const row = db.prepare("SELECT auth_epoch, checked_at FROM sessions").get() as { auth_epoch: number; checked_at: number };
+  assert.equal(row.auth_epoch, 3);
+  assert.ok(Math.abs(row.checked_at - Date.now() / 1000) < 5);
+});
+
+test("sign-in is off without REDEEM_KEY, even if an old relay token is still set", async () => {
+  env = { ...env, REDEEM_KEY: undefined, ...({ RELAY_TOKEN: "x".repeat(40) } as object) };
+  assert.equal((await call(`/?wt=${GOOD_TICKET}`)).status, 503);
+  assert.equal(accountsCalls.length, 0);
+});
+
+test("a redeem reply without an auth epoch is refused", async () => {
+  const real = env.ACCOUNTS_WORKER!;
+  env.ACCOUNTS_WORKER = { fetch: async () => Response.json({ userId: 7, username: "wempo", role: "owner" }) };
+  assert.equal((await call(`/?wt=${GOOD_TICKET}`)).status, 401);
+  env.ACCOUNTS_WORKER = real;
+  assert.equal(count("sessions"), 0);
+});
+
+test("a recently checked session doesn't ask Accounts again", async () => {
+  const { cookie } = await signIn();
+  for (let i = 0; i < 3; i++) assert.equal((await call("/admin", { headers: { cookie } })).status, 200);
+  assert.equal(statusCalls(), 0);
+});
+
+test("a due re-check that still matches keeps the session and picks up a new name and role", async () => {
+  const { cookie } = await signIn();
+  ageSessions();
+  accountsUsers.set(7, { userId: 7, username: "wempo2", role: "admin", banned: false, authEpoch: 3 });
+  const html = await (await call("/admin", { headers: { cookie } })).text();
+  assert.match(html, /hi wempo2!/);
+  assert.equal(statusCalls(), 1);
+  const status = accountsCalls.find((c) => c.path === "/status")!;
+  assert.deepEqual(status.body, { userId: 7 });
+  assert.equal(status.headers.get("x-redeem-key"), REDEEM_KEY);
+  assert.equal((db.prepare("SELECT role FROM accounts").get() as { role: string }).role, "admin");
+  await call("/admin", { headers: { cookie } });
+  assert.equal(statusCalls(), 1, "checked_at was refreshed");
+});
+
+for (const [name, change] of [
+  ["the auth epoch changed", (u: FakeStatus) => ({ ...u, authEpoch: u.authEpoch + 1 })],
+  ["the person was banned", (u: FakeStatus) => ({ ...u, banned: true })],
+  ["the person is no longer staff", (u: FakeStatus) => ({ ...u, role: "user" })],
+  ["the account is gone", () => null],
+] as const) {
+  test(`a due re-check ends every session when ${name}`, async () => {
+    const { cookie, csrf } = await signIn();
+    await signIn(); // a second browser
+    assert.equal(count("sessions"), 2);
+    ageSessions();
+    const next = change(accountsUsers.get(7)!);
+    if (next) accountsUsers.set(7, next);
+    else accountsUsers.delete(7);
+    const page = await call("/admin", { headers: { cookie } });
+    assert.match(await page.text(), /sign in with Wempo Accounts/);
+    assert.equal(count("sessions"), 0);
+    assert.equal((await post("/admin/posts", cookie, { csrf, title: "x", body: "y", do: "draft" })).status, 401);
+    assert.equal(count("posts"), 0);
+  });
+}
+
+test("a write with a stale session is refused once the re-check fails", async () => {
+  const { cookie, csrf } = await signIn();
+  ageSessions();
+  accountsUsers.set(7, { ...accountsUsers.get(7)!, authEpoch: 4 });
+  const response = await post("/admin/posts", cookie, { csrf, title: "x", body: "y", do: "publish" });
+  assert.equal(response.status, 401);
+  assert.equal(count("posts"), 0);
+  assert.equal(hookCalls, 0);
+});
+
+test("if Accounts can't be reached when a check is due, reads and writes are refused but the session stays", async () => {
+  const { cookie, csrf } = await signIn();
+  ageSessions();
+  accountsDown = true;
+  assert.equal((await call("/admin", { headers: { cookie } })).status, 503);
+  assert.equal((await post("/admin/posts", cookie, { csrf, title: "x", body: "y", do: "publish" })).status, 503);
+  assert.equal(count("posts"), 0);
+  assert.equal(count("sessions"), 1);
+  accountsDown = false;
+  assert.equal((await call("/admin", { headers: { cookie } })).status, 200);
+});
+
+test("an odd /status reply counts as unreachable, not as fine", async () => {
+  const { cookie } = await signIn();
+  ageSessions();
+  const real = env.ACCOUNTS_WORKER!;
+  env.ACCOUNTS_WORKER = { fetch: async () => Response.json({ userId: 7, username: "wempo", role: "owner", authEpoch: 3 }) };
+  assert.equal((await call("/admin", { headers: { cookie } })).status, 503);
+  env.ACCOUNTS_WORKER = { fetch: async () => new Response("boom", { status: 500 }) };
+  assert.equal((await call("/admin", { headers: { cookie } })).status, 503);
+  env.ACCOUNTS_WORKER = real;
+});
+
+test("signing out works even while Accounts is down", async () => {
+  const { cookie, csrf } = await signIn();
+  ageSessions();
+  accountsDown = true;
+  const response = await post("/admin/signout", cookie, { csrf });
+  assert.equal(response.status, 303);
+  assert.equal(count("sessions"), 0);
+});
+
+test("wrangler.jsonc binds the TicketRedeem entrypoint as caller blog and has no relay settings", () => {
+  const config = readFileSync(join(import.meta.dirname, "../wrangler.jsonc"), "utf8");
+  assert.match(config, /"entrypoint":\s*"TicketRedeem"/);
+  assert.match(config, /"props":\s*\{\s*"caller":\s*"blog"\s*\}/);
+  assert.ok(!config.includes("RELAY_"));
 });

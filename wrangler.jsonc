@@ -24,13 +24,17 @@
       "migrations_dir": "migrations"
     }
   ],
-  // Employee sign-in: Wempo Accounts redeems the ?wt= ticket over this
-  // binding. RELAY_TOKEN is a secret shared with accounts, wempos-forum,
-  // wempos-forum-beta and wempos-chat-beta: rotate it on all five together.
-  "services": [{ "binding": "ACCOUNTS_WORKER", "service": "accounts" }],
+  // Employee sign-in: Wempo Accounts redeems the ?wt= ticket (and re-checks
+  // sessions every 5 min) over this binding to its TicketRedeem entrypoint.
+  // props.caller tells Accounts who is calling. Secret (names only, set by
+  // Wempo via stdin): REDEEM_KEY, this blog's own key; Accounts accepts it
+  // through REDEEM_KEYS_BLOG. Rotate: add the new key to REDEEM_KEYS_BLOG,
+  // switch REDEEM_KEY here, then drop the old key from REDEEM_KEYS_BLOG.
+  "services": [
+    { "binding": "ACCOUNTS_WORKER", "service": "accounts", "entrypoint": "TicketRedeem", "props": { "caller": "blog" } }
+  ],
   "vars": {
-    "ACCOUNTS_ORIGIN": "https://accounts.wempos-forum.com",
-    "RELAY_WORKER_NAME": "wempos-blog"
+    "ACCOUNTS_ORIGIN": "https://accounts.wempos-forum.com"
   },
   // Free rate limiting (namespace ids are unique per account; the forum
   // uses 141xxx-143xxx).

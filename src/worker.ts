@@ -49,8 +49,7 @@ export interface Env {
   BLOG_DB: D1Like;
   ACCOUNTS_WORKER?: FetcherLike;
   ACCOUNTS_ORIGIN?: string;
-  RELAY_TOKEN?: string;
-  RELAY_WORKER_NAME?: string;
+  REDEEM_KEY?: string;
   DEPLOY_HOOK_URL?: string;
   SIGNIN_LIMITER?: RateLimiter;
   WRITE_LIMITER?: RateLimiter;
@@ -64,6 +63,10 @@ interface Account {
 interface Session {
   account: Account;
   csrf: string;
+  tokenHash: string;
+  subject: string;
+  authEpoch: number;
+  checkedAt: number;
 }
 interface PostRow {
   id: number;
@@ -81,6 +84,9 @@ const SESSION_COOKIE = "__Host-blog_session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
 const REBUILD_GRACE_SECONDS = 10 * 60; // a rebuild normally lands in ~1 min
 const DOUBLE_SUBMIT_SECONDS = 5;
+// How long a session may go without Wempo Accounts confirming the person is
+// still staff, not banned, and hasn't changed password / signed out everywhere.
+const RECHECK_SECONDS = 5 * 60;
 const EMPLOYEE_ROLES = new Set(["owner", "admin"]);
 const LIMITS = { title: 150, summary: 300, body: 100_000, slug: 80 } as const;
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -148,51 +154,124 @@ function readCookie(request: Request, name: string): string | null {
 async function readSession(request: Request, env: Env): Promise<Session | null> {
   const token = readCookie(request, SESSION_COOKIE);
   if (!token || !/^[0-9a-f]{64}$/.test(token)) return null;
+  const tokenHash = await sha256(token);
   const row = await env.BLOG_DB.prepare(
-    `SELECT s.csrf, a.id, a.username, a.role FROM sessions s JOIN accounts a ON a.id = s.account_id
+    `SELECT s.csrf, s.auth_epoch, s.checked_at, a.id, a.username, a.role, a.sso_subject
+     FROM sessions s JOIN accounts a ON a.id = s.account_id
      WHERE s.token_hash = ? AND s.expires_at > ?`,
-  ).bind(await sha256(token), now()).first<{ csrf: string; id: number; username: string; role: string }>();
-  return row ? { csrf: row.csrf, account: { id: row.id, username: row.username, role: row.role } } : null;
+  ).bind(tokenHash, now()).first<{
+    csrf: string; auth_epoch: number; checked_at: number; id: number; username: string; role: string; sso_subject: string;
+  }>();
+  if (!row) return null;
+  return {
+    csrf: row.csrf,
+    tokenHash,
+    subject: row.sso_subject,
+    authEpoch: row.auth_epoch,
+    checkedAt: row.checked_at,
+    account: { id: row.id, username: row.username, role: row.role },
+  };
 }
 
-async function createSession(env: Env, accountId: number): Promise<string> {
+async function createSession(env: Env, accountId: number, authEpoch: number): Promise<string> {
   const token = randomHex(32);
   await env.BLOG_DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now()).run();
-  await env.BLOG_DB.prepare("INSERT INTO sessions (token_hash, account_id, csrf, expires_at) VALUES (?, ?, ?, ?)")
-    .bind(await sha256(token), accountId, randomHex(16), now() + SESSION_TTL_SECONDS).run();
+  await env.BLOG_DB.prepare(
+    "INSERT INTO sessions (token_hash, account_id, csrf, expires_at, auth_epoch, checked_at) VALUES (?, ?, ?, ?, ?, ?)",
+  ).bind(await sha256(token), accountId, randomHex(16), now() + SESSION_TTL_SECONDS, authEpoch, now()).run();
   return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}`;
 }
 const CLEAR_COOKIE = `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
 
-// ---- Wempo Accounts sign-in (same handshake as Wempo Chat) ----
+// ---- Wempo Accounts sign-in ----
+// Tickets are redeemed over the ACCOUNTS_WORKER service binding, which points
+// at Accounts' TicketRedeem entrypoint with props {caller: "blog"}
+// (wrangler.jsonc). Accounts knows who's calling from those props; REDEEM_KEY
+// is this Worker's own key on top of that.
 
-const ssoReady = (env: Env): boolean => Boolean(env.ACCOUNTS_ORIGIN && env.RELAY_TOKEN && env.ACCOUNTS_WORKER);
+const ssoReady = (env: Env): boolean => Boolean(env.ACCOUNTS_ORIGIN && env.REDEEM_KEY && env.ACCOUNTS_WORKER);
 
 interface Employee {
   userId: number;
   username: string;
   role: string;
+  authEpoch: number;
+}
+interface AccountStatus extends Employee {
+  banned: boolean;
+}
+
+const isId = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 1;
+const isEpoch = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+
+function callAccounts(env: Env, path: "/redeem" | "/status", body: unknown): Promise<Response> {
+  return env.ACCOUNTS_WORKER!.fetch(new Request(`https://accounts.internal${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Redeem-Key": env.REDEEM_KEY! },
+    body: JSON.stringify(body),
+  }));
+}
+
+function readEmployee(body: Partial<Employee> | null): Employee | null {
+  if (!body || !isId(body.userId) || !isEpoch(body.authEpoch)) return null;
+  if (typeof body.username !== "string" || typeof body.role !== "string") return null;
+  return { userId: body.userId, username: body.username, role: body.role, authEpoch: body.authEpoch };
 }
 
 async function redeemTicket(env: Env, code: string): Promise<Employee | null> {
   try {
-    const response = await env.ACCOUNTS_WORKER!.fetch(new Request("https://sso.internal/api/sso/redeem", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-relay-token": env.RELAY_TOKEN!,
-        "x-relay-worker": env.RELAY_WORKER_NAME || "wempos-blog",
-      },
-      body: JSON.stringify({ code }),
-    }));
+    const response = await callAccounts(env, "/redeem", { code });
     if (!response.ok) return null;
-    const body = (await response.json()) as Partial<Employee> | null;
-    if (!body || !Number.isSafeInteger(body.userId) || (body.userId as number) < 1) return null;
-    if (typeof body.username !== "string" || typeof body.role !== "string") return null;
-    return body as Employee;
+    return readEmployee((await response.json()) as Partial<Employee> | null);
   } catch {
     return null;
   }
+}
+
+// "gone" = Accounts says the person no longer exists; "unreachable" = we
+// couldn't get a trustworthy answer (binding down, key not set, odd reply).
+async function accountStatus(env: Env, userId: number): Promise<AccountStatus | "gone" | "unreachable"> {
+  if (!ssoReady(env)) return "unreachable";
+  try {
+    const response = await callAccounts(env, "/status", { userId });
+    if (response.status === 404) return "gone";
+    if (!response.ok) return "unreachable";
+    const body = (await response.json()) as Partial<AccountStatus> | null;
+    const employee = readEmployee(body);
+    if (!employee || employee.userId !== userId || typeof body?.banned !== "boolean") return "unreachable";
+    return { ...employee, banned: body.banned };
+  } catch {
+    return "unreachable";
+  }
+}
+
+type Freshness = "fresh" | "dead" | "unreachable";
+
+// Re-checks a session with Accounts at most every RECHECK_SECONDS. A password
+// change, "sign out everywhere", ban or role change bumps the user's auth
+// epoch on the forum, so any mismatch (or a ban, a demotion, or the account
+// being gone) ends every blog session that person has.
+//
+// If Accounts can't be reached when a check is due, we fail closed: the
+// request is refused (no reads, no writes) but the session is kept, so an
+// Accounts hiccup doesn't sign the crew out; the next request after Accounts
+// is back re-checks it. We chose this over a read-only grace window because
+// even the post list shows unpublished drafts, and a session that's due for a
+// check might belong to someone who was just removed.
+async function checkSession(env: Env, session: Session): Promise<Freshness> {
+  if (now() - session.checkedAt < RECHECK_SECONDS) return "fresh";
+  const userId = Number(session.subject.replace(/^wempo-accounts:/, ""));
+  const status = isId(userId) ? await accountStatus(env, userId) : "gone";
+  if (status === "unreachable") return "unreachable";
+  if (status === "gone" || status.banned || status.authEpoch !== session.authEpoch || !EMPLOYEE_ROLES.has(status.role)) {
+    await env.BLOG_DB.prepare("DELETE FROM sessions WHERE account_id = ?").bind(session.account.id).run();
+    return "dead";
+  }
+  await env.BLOG_DB.prepare("UPDATE accounts SET username = ?, role = ? WHERE id = ?")
+    .bind(status.username.slice(0, 64), status.role, session.account.id).run();
+  await env.BLOG_DB.prepare("UPDATE sessions SET checked_at = ? WHERE token_hash = ?").bind(now(), session.tokenHash).run();
+  session.account = { ...session.account, username: status.username.slice(0, 64), role: status.role };
+  return "fresh";
 }
 
 async function signIn(request: Request, env: Env, ticket: string): Promise<Response> {
@@ -216,7 +295,7 @@ async function signIn(request: Request, env: Env, ticket: string): Promise<Respo
       .bind(subject, employee.username.slice(0, 64), employee.role, now()).run();
     accountId = (await db.prepare("SELECT id FROM accounts WHERE sso_subject = ?").bind(subject).first<{ id: number }>())!.id;
   }
-  return redirect("/admin", { "set-cookie": await createSession(env, accountId) });
+  return redirect("/admin", { "set-cookie": await createSession(env, accountId, employee.authEpoch) });
 }
 
 // ---- rebuilds ----
@@ -443,9 +522,22 @@ function editPage(session: Session, post: PostRow): Response {
 }
 
 async function admin(request: Request, env: Env, url: URL): Promise<Response> {
-  const session = await readSession(request, env);
+  let session = await readSession(request, env);
   const path = url.pathname.replace(/\/+$/, "") || "/admin";
   const method = request.method;
+  // Signing out never needs Accounts, so it works even while Accounts is down.
+  if (session && method === "POST" && path === "/admin/signout") {
+    await checkPost(request, url, session, env);
+    await env.BLOG_DB.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(session.tokenHash).run();
+    return redirect("/", { "set-cookie": CLEAR_COOKIE });
+  }
+  if (session) {
+    const freshness = await checkSession(env, session);
+    if (freshness === "unreachable") {
+      throw new HttpError(503, "can't reach Wempo Accounts to check your sign-in right now. try again in a minute!");
+    }
+    if (freshness === "dead") session = null;
+  }
   if (!session) {
     if (method !== "GET") throw new HttpError(401, "you got signed out. sign in again?");
     return signInPage(env, url);
@@ -464,12 +556,6 @@ async function admin(request: Request, env: Env, url: URL): Promise<Response> {
     if (path === "/admin/rebuild") {
       await checkPost(request, url, session, env);
       return redirect(`/admin?done=${(await requestRebuild(env)) ? "rebuilding" : "rebuild_failed"}`);
-    }
-    if (path === "/admin/signout") {
-      await checkPost(request, url, session, env);
-      const token = readCookie(request, SESSION_COOKIE) ?? "";
-      await env.BLOG_DB.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await sha256(token)).run();
-      return redirect("/", { "set-cookie": CLEAR_COOKIE });
     }
   }
   throw new HttpError(404, "nothing here.");
