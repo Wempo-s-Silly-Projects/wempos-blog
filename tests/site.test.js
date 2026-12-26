@@ -40,7 +40,7 @@ test("markdown can't smuggle in HTML or script links", () => {
   const { text } = renderMarkdown(`<script>alert(1)</script>
 
 [x](javascript:alert(1)) [ok](https://a.example "it's") ![p](http://a.example/p.png) ![q](https://a.example/q.png)`);
-  assert.doesNotMatch(text, /<script>|javascript:|http:/);
+  assert.doesNotMatch(text, /<script>|javascript:|http:/i);
   assert.match(text, /&lt;script&gt;/);
   assert.match(text, /<a href="https:\/\/a\.example" title="it&#39;s">ok<\/a>/);
   assert.match(text, /<img src="https:\/\/a\.example\/q\.png" alt="q" loading="lazy">/);
@@ -88,7 +88,7 @@ test("feed and sitemap use whole addresses, and a post can't end the feed's CDAT
 test("pages ship no script that runs, so the strict CSP holds", async () => {
   const files = await siteFiles([{ ...post, title: "</script><script>alert(1)" }]);
   for (const [name, text] of Object.entries(files).filter(([name]) => name.endsWith(".html"))) {
-    assert.ok((text.match(/<script[^>]*>/g) ?? []).every((tag) => tag === '<script type="application/ld+json">'), name);
+    assert.ok((text.match(/<script[^>]*>/gi) ?? []).every((tag) => tag === '<script type="application/ld+json">'), name);
   }
   assert.match(files._headers, /default-src 'none'/);
 });
