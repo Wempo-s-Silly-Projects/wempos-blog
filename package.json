@@ -1,8 +1,8 @@
 {
   "name": "wempos-blog",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Wempo's Blog: little notes from the desk behind the forum.",
+  "description": "Wempo's Blog: little notes from the desk behind the forum. Plain JavaScript.",
   "repository": "https://github.com/Wempo-s-Silly-Projects/wempos-blog",
   "author": "ItsWempo",
   "license": "AGPL-3.0-or-later",
@@ -15,20 +15,18 @@
   },
   "packageManager": "pnpm@12.29.0",
   "scripts": {
-    "build": "pnpm db:local && BLOG_D1=local node scripts/build.ts",
+    "build": "pnpm db:local && BLOG_D1=local node scripts/build.js",
     "db:local": "wrangler d1 migrations apply wempo-blog-data --local",
-    "dev": "pnpm db:local && BLOG_D1=local node scripts/build.ts && wrangler dev",
-    "deploy": "wrangler d1 migrations apply wempo-blog-data --remote && BLOG_D1=remote node scripts/build.ts && wrangler deploy",
-    "test": "node --test \"tests/*.test.ts\"",
-    "typecheck": "tsc --noEmit",
-    "check": "pnpm typecheck && pnpm test"
+    "dev": "pnpm build && wrangler dev",
+    "deploy": "wrangler d1 migrations apply wempo-blog-data --remote && BLOG_D1=remote node scripts/build.js && wrangler deploy",
+    "test": "node --test \"tests/*.test.js\"",
+    "check": "bash scripts/check.sh"
   },
   "dependencies": {
-    "marked": "^18.4.2"
+    "marked": "^18.4.2",
+    "qrcode-generator": "^2.0.4"
   },
   "devDependencies": {
-    "@types/node": "^26.6.12",
-    "typescript": "^7.0.0",
     "wrangler": "^4.174.0"
   }
 }

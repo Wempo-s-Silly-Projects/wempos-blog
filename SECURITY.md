@@ -30,7 +30,7 @@ appreciated.
 
 ## Supported versions
 
-Only the latest commit on `main` gets security fixes.
+Only the latest commit on `development` gets security fixes.
 
 Wempo's Blog is part of the same family as
 [Wempo's Forum](https://github.com/Wempo-s-Silly-Projects/wempos-forum), whose

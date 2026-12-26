@@ -1,10 +1,9 @@
 // Wempo's Blog on the Free plan (NO Workers Paid). Readers get static files,
-// which cost no Worker requests; the Worker only runs for "/" (to catch the
-// Wempo Accounts sign-in ticket) and the employee-only /admin editor.
+// which cost no Worker requests; the Worker only runs for the /admin editor.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "wempos-blog",
-  "main": "src/worker.ts",
+  "main": "src/worker.js",
   "compatibility_date": "2026-12-01",
   // Original line numbers in Workers Logs and Issues (free).
   "upload_source_maps": true,
@@ -13,7 +12,7 @@
     "binding": "ASSETS",
     "not_found_handling": "404-page",
     "html_handling": "auto-trailing-slash",
-    "run_worker_first": ["/", "/admin", "/admin/*"]
+    "run_worker_first": ["/admin", "/admin/*"]
   },
   "d1_databases": [
     {
@@ -24,14 +23,9 @@
       "migrations_dir": "migrations"
     }
   ],
-  // Employee sign-in: Wempo Accounts redeems the ?wt= ticket over this
-  // binding. RELAY_TOKEN is a secret shared with accounts, wempos-forum,
-  // wempos-forum-beta and wempos-chat-beta: rotate it on all five together.
-  "services": [{ "binding": "ACCOUNTS_WORKER", "service": "accounts" }],
-  "vars": {
-    "ACCOUNTS_ORIGIN": "https://accounts.wempos-forum.com",
-    "RELAY_WORKER_NAME": "wempos-blog"
-  },
+  // Secrets (set with `wrangler secret put`): PASSWORD_PEPPER (32+ random
+  // characters, never change it: the password stops working), SETUP_SECRET
+  // (32+ random characters, works once) and DEPLOY_HOOK_URL.
   // Free rate limiting (namespace ids are unique per account; the forum
   // uses 141xxx-143xxx).
   "ratelimits": [
