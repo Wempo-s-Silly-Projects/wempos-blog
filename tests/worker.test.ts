@@ -19,11 +19,13 @@
 // SPDX-FileCopyrightText: 2026 ItsWempo
 
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { afterEach, beforeEach, test } from "node:test";
 import { markdownCopy, renderMarkdown } from "../src/html.ts";
+import { matchStep, newSeed, openSeed, otpauthUri, sealSeed } from "../src/totp.ts";
 import worker, { slugify, type D1Like, type D1Statement, type Env } from "../src/worker.ts";
 
 const ORIGIN = "https://blog.wempos-forum.com";
@@ -101,8 +103,32 @@ const count = (table: string): number => (db.prepare(`SELECT COUNT(*) AS n FROM 
 
 const setUp = (fields: Record<string, string> = {}, origin = ORIGIN) =>
   post("/admin/setup", "", { code: CODE, username: "wempo", password: PASSWORD, again: PASSWORD, ...fields }, origin);
-const tryPassword = (password: string, username = "wempo", origin = ORIGIN) =>
-  post("/admin/signin", "", { username, password }, origin);
+const tryPassword = (password: string, username = "wempo", origin = ORIGIN, code = "") =>
+  post("/admin/signin", "", { username, password, code }, origin);
+const tryCode = (code: string) => tryPassword(PASSWORD, "wempo", ORIGIN, code);
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+// What an authenticator app would show, worked out without src/totp.ts.
+async function appCode(seed: string, steps = 0): Promise<string> {
+  const key = createHmac("sha1", Buffer.from(base32Bits(seed), "hex"));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(nowSeconds() / 30) + steps));
+  const digest = key.update(counter).digest();
+  return String((digest.readUInt32BE(digest[19] & 15) & 0x7fffffff) % 1_000_000).padStart(6, "0");
+}
+function base32Bits(seed: string): string {
+  const bits = [...seed].map((c) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("");
+  return (bits.match(/.{8}/g) ?? []).map((b) => parseInt(b, 2).toString(16).padStart(2, "0")).join("");
+}
+
+async function turnOn2fa(cookie: string, csrf: string): Promise<{ seed: string; codes: string[] }> {
+  const start = await (await post("/admin/2fa/start", cookie, { csrf, password: PASSWORD })).text();
+  const seed = /<code>([A-Z2-7]{32})<\/code>/.exec(start)?.[1] ?? "";
+  assert.equal(seed.length, 32);
+  assert.match(start, /<svg class="qr"/);
+  const done = await post("/admin/2fa/confirm", cookie, { csrf, code: await appCode(seed) });
+  assert.equal(done.status, 200);
+  return { seed, codes: (await done.text()).match(/[A-Z2-7]{5}-[A-Z2-7]{5}/g) ?? [] };
+}
 const cookieFrom = (response: Response): string => (response.headers.get("set-cookie") ?? "").split(";")[0];
 
 async function signIn(): Promise<{ cookie: string; csrf: string }> {
@@ -210,6 +236,99 @@ test("sign-in and setup both stop at the rate limit", async () => {
   assert.equal((await tryPassword(PASSWORD)).status, 429);
   env.SETUP_SECRET = NEW_CODE;
   assert.equal((await setUp({ code: NEW_CODE })).status, 429);
+});
+
+test("codes match RFC 6238, with one step of drift", async () => {
+  const seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"; // the RFC's test key
+  assert.equal(await matchStep(seed, "287082", 59), 1);
+  assert.equal(await matchStep(seed, "081804", 1111111109), 37037036);
+  assert.equal(await matchStep(seed, "287082", 89), 1);
+  assert.equal(await matchStep(seed, "287082", 120), null);
+  assert.equal(await matchStep(seed, "nope", 59), null);
+  assert.match(otpauthUri(seed, "Wempo's Blog", "a b"), /^otpauth:\/\/totp\/Wempo's%20Blog:a%20b\?secret=GEZ/);
+});
+
+test("a sealed seed only opens with the same pepper, untouched", async () => {
+  const pepper = env.PASSWORD_PEPPER ?? "";
+  const seed = newSeed();
+  const box = await sealSeed(seed, pepper);
+  assert.ok(!box.includes(seed));
+  assert.equal(await openSeed(box, pepper), seed);
+  assert.equal(await openSeed(box, `${pepper}!`), null);
+  assert.equal(await openSeed(box.slice(0, -1) + (box.endsWith("0") ? "1" : "0"), pepper), null);
+  assert.equal(await openSeed(seed, pepper), null);
+});
+
+test("2FA is off until a right code proves the app has the seed", async () => {
+  const { cookie, csrf } = await signIn();
+  assert.equal((await post("/admin/2fa/start", cookie, { csrf, password: OTHER_PASSWORD })).status, 401);
+  assert.equal((await post("/admin/2fa/confirm", cookie, { csrf, code: "123456" })).status, 400);
+  await post("/admin/2fa/start", cookie, { csrf, password: PASSWORD });
+  assert.equal((await post("/admin/2fa/confirm", cookie, { csrf, code: "nope" })).status, 401);
+  assert.equal((await tryPassword(PASSWORD)).status, 303, "a half-done setup never locks you out");
+  assert.doesNotMatch(await (await call("/admin")).text(), /2FA code/);
+});
+
+test("with 2FA on, the password alone isn't enough and a code works once", async () => {
+  const { cookie, csrf } = await signIn();
+  const other = cookieFrom(await tryPassword(PASSWORD));
+  const { seed, codes } = await turnOn2fa(cookie, csrf);
+  assert.equal(codes.length, 10);
+  assert.match(await (await call("/admin", { headers: { cookie } })).text(), /hi wempo!/);
+  assert.doesNotMatch(await (await call("/admin", { headers: { cookie: other } })).text(), /hi wempo!/, "other sign-ins end");
+  const stored = JSON.stringify([db.prepare("SELECT * FROM sign_in").get(), db.prepare("SELECT * FROM recovery_codes").all()]);
+  assert.ok(!stored.includes(seed) && !codes.some((code) => stored.includes(code) || stored.includes(code.replace("-", ""))));
+
+  assert.match(await (await call("/admin")).text(), /2FA code/);
+  const noCode = await tryPassword(PASSWORD);
+  const wrongPassword = await tryPassword(OTHER_PASSWORD, "wempo", ORIGIN, await appCode(seed));
+  assert.equal(noCode.status, 401);
+  assert.equal(wrongPassword.status, 401);
+  assert.equal(await noCode.text(), await wrongPassword.text(), "doesn't say which part was wrong");
+  const code = await appCode(seed);
+  assert.equal((await tryCode(code)).status, 303);
+  assert.equal((await tryCode(code)).status, 401, "same code again");
+  assert.equal((await tryCode(await appCode(seed, 1))).status, 303);
+});
+
+test("a recovery code signs in once, however it's typed", async () => {
+  const { cookie, csrf } = await signIn();
+  const { codes } = await turnOn2fa(cookie, csrf);
+  const typed = ` ${codes[0].toLowerCase().replace("-", " ")} `;
+  assert.equal((await tryCode(typed)).status, 303);
+  assert.equal((await tryCode(typed)).status, 401);
+  assert.equal(count("recovery_codes"), 9);
+  assert.match(await (await call("/admin/2fa", { headers: { cookie } })).text(), /9 recovery codes left/);
+});
+
+test("turning 2FA off needs a code and clears the recovery codes", async () => {
+  const { cookie, csrf } = await signIn();
+  const { codes } = await turnOn2fa(cookie, csrf);
+  assert.equal((await post("/admin/2fa/start", cookie, { csrf, password: PASSWORD })).status, 409);
+  assert.equal((await post("/admin/2fa/off", cookie, { csrf, code: "AAAAA-AAAAA" })).status, 401);
+  assert.equal((await post("/admin/2fa/off", cookie, { csrf, code: codes[1] })).status, 303);
+  assert.equal(count("recovery_codes"), 0);
+  assert.equal((await tryPassword(PASSWORD)).status, 303);
+});
+
+test("a new setup code also clears 2FA, for a lost phone", async () => {
+  const { cookie, csrf } = await signIn();
+  await turnOn2fa(cookie, csrf);
+  env.SETUP_SECRET = NEW_CODE;
+  assert.equal((await setUp({ code: NEW_CODE })).status, 303);
+  assert.equal((await tryPassword(PASSWORD)).status, 303);
+  assert.equal(count("recovery_codes"), 0);
+});
+
+test("2FA pages need a session, and code guesses are limited across every address", async () => {
+  assert.equal((await post("/admin/2fa/off", "", { code: "123456" })).status, 401);
+  const { cookie, csrf } = await signIn();
+  await turnOn2fa(cookie, csrf);
+  const keys: string[] = [];
+  env.SIGNIN_LIMITER = { limit: async ({ key }) => { keys.push(key); return { success: key !== "code:writer" }; } };
+  assert.equal((await tryCode("123456")).status, 429);
+  assert.equal((await tryPassword(OTHER_PASSWORD)).status, 401, "strangers without the password can't fill that limit");
+  assert.equal(keys.filter((key) => key === "code:writer").length, 1);
 });
 
 test("Wempo Accounts tickets don't do anything any more", async () => {

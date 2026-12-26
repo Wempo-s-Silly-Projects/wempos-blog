@@ -28,8 +28,12 @@ shown as text.
 2. Open `/admin/setup`, type the code, and pick a username and password.
 
 A setup code works once. Forgot the password? Put a **new** `SETUP_SECRET` on
-the Worker and do step 2 again: that sets a new password and signs out
-everywhere. Posts aren't touched.
+the Worker and do step 2 again: that sets a new password, turns 2FA off and
+signs out everywhere. Posts aren't touched.
+
+**2FA** is optional: hit **2FA** in the editor, scan the QR code with an
+authenticator app and save the 10 recovery codes (each works once). The app's
+seed is stored encrypted, with a key made from `PASSWORD_PEPPER`.
 
 ## where posts live
 

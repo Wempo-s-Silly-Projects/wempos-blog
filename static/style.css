@@ -368,6 +368,18 @@ button:hover,
   margin: 0;
 }
 
+.qr {
+  display: block;
+  width: min(100%, 15rem);
+  border-radius: 0.45rem;
+}
+
+.codes {
+  columns: 2;
+  list-style: none;
+  padding: 0;
+}
+
 .danger {
   border-style: dashed;
 }

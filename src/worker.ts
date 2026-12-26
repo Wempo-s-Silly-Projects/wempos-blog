@@ -29,6 +29,7 @@ import { SITE, escapeHtml, markdownCopy, page, postArticle, renderMarkdown } fro
 import {
   hashPassword, isValidPassword, isValidPepper, isValidSetupSecret, randomHex, sameString, sha256, verifyPassword,
 } from "./password.ts";
+import { matchStep, newRecoveryCodes, newSeed, openSeed, otpauthUri, plainRecoveryCode, qrSvg, sealSeed } from "./totp.ts";
 
 // Just the parts of the Workers runtime types this file uses, so the same
 // code type-checks under Node for the tests.
@@ -159,6 +160,8 @@ interface SignInRow {
   password_salt: string;
   password_hash: string;
   setup_hash: string;
+  totp_secret: string | null;
+  totp_pending: string | null;
 }
 
 const signInRow = (env: Env): Promise<SignInRow | null> =>
@@ -188,9 +191,28 @@ async function signIn(request: Request, env: Env, url: URL): Promise<Response> {
     // Both are always checked, so a wrong name takes as long as a wrong password.
     const passwordFits = await verifyPassword(password, row.password_salt, row.password_hash, env.PASSWORD_PEPPER);
     const nameFits = field(form, "username").trim().toLowerCase() === row.username.toLowerCase();
-    if (passwordFits && nameFits) return redirect("/admin", { "set-cookie": await createSession(env, row.account_id) });
+    if (passwordFits && nameFits && (!row.totp_secret || (await spendCode(env, row.totp_secret, field(form, "code"))))) {
+      return redirect("/admin", { "set-cookie": await createSession(env, row.account_id) });
+    }
   }
-  return signInPage(env, "that username and password don't match. try again?", 401);
+  const parts = row?.totp_secret ? "username, password and 2FA code" : "username and password";
+  return signInPage(env, `that ${parts} didn't match. try again?`, 401);
+}
+
+// Checks a code from the app or a recovery code, and uses it up. Only reached
+// with the right password or a session, so strangers can't fill the limit.
+async function spendCode(env: Env, box: string, typed: string): Promise<boolean> {
+  await limited(env.SIGNIN_LIMITER, "code:writer");
+  const recovery = plainRecoveryCode(typed);
+  if (recovery) {
+    return Boolean(await env.BLOG_DB.prepare("DELETE FROM recovery_codes WHERE code_hash = ? RETURNING code_hash")
+      .bind(await sha256(recovery)).first());
+  }
+  const seed = await openSeed(box, env.PASSWORD_PEPPER ?? "");
+  const step = seed ? await matchStep(seed, typed.replace(/\s/g, ""), now()) : null;
+  if (step === null) return false;
+  return Boolean(await env.BLOG_DB.prepare("UPDATE sign_in SET totp_last_step = ? WHERE id = 1 AND totp_last_step < ? RETURNING id")
+    .bind(step, step).first());
 }
 
 function setupPage(error?: string, status = 200, username = ""): Response {
@@ -242,13 +264,105 @@ async function setUp(request: Request, env: Env, url: URL): Promise<Response> {
   const saved = await env.BLOG_DB.prepare(
     `INSERT INTO sign_in (id, account_id, username, password_salt, password_hash, setup_hash, updated_at) VALUES (1, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (id) DO UPDATE SET account_id = excluded.account_id, username = excluded.username, password_salt = excluded.password_salt,
-       password_hash = excluded.password_hash, setup_hash = excluded.setup_hash, updated_at = excluded.updated_at
+       password_hash = excluded.password_hash, setup_hash = excluded.setup_hash, updated_at = excluded.updated_at,
+       totp_secret = NULL, totp_pending = NULL, totp_last_step = 0
      WHERE sign_in.setup_hash <> excluded.setup_hash RETURNING id`,
   ).bind(accountId, username, salt, hash, setupHash, now()).first();
   if (!saved) throw new HttpError(409, "that setup code was just used. sign in instead?");
   await env.BLOG_DB.prepare("UPDATE accounts SET username = ? WHERE id = ?").bind(username, accountId).run();
+  await env.BLOG_DB.prepare("DELETE FROM recovery_codes").run();
   await env.BLOG_DB.prepare("DELETE FROM sessions").run();
   return redirect("/admin", { "set-cookie": await createSession(env, accountId) });
+}
+
+// ---- 2FA (optional) ----
+
+const CODE_INPUT = `<input name="code" required maxlength="32" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false">`;
+
+async function twoFactorPage(env: Env, session: Session, error?: string, status = 200): Promise<Response> {
+  const on = Boolean((await signInRow(env))?.totp_secret);
+  const left = (await env.BLOG_DB.prepare("SELECT COUNT(*) AS n FROM recovery_codes").first<{ n: number }>())?.n ?? 0;
+  const body = on
+    ? `<p>it's on ✓ you've got ${left} recovery ${left === 1 ? "code" : "codes"} left. want new ones? turn it off and on again.</p>
+  <label>code from your app, or a recovery code ${CODE_INPUT}</label>
+  <div class="actions"><button>turn 2FA off</button></div>`
+    : `<p>it's off. turn it on and signing in also needs a code from an authenticator app on your phone.</p>
+  <label>your password <input name="password" type="password" required maxlength="128" autocomplete="current-password"></label>
+  <div class="actions"><button class="primary">turn 2FA on</button></div>`;
+  return adminPage("2FA", `<form class="card editor" method="post" action="/admin/2fa/${on ? "off" : "start"}">
+  <h1>2FA</h1>
+  ${error ? `<p class="notice error" role="alert">${escapeHtml(error)}</p>` : ""}
+  <input type="hidden" name="csrf" value="${session.csrf}">
+  ${body}
+</form>
+<p class="back"><a href="/admin">← all posts</a></p>`, status);
+}
+
+function scanPage(session: Session, username: string, seed: string, error?: string, status = 200): Response {
+  return adminPage("turn on 2FA", `<form class="card editor" method="post" action="/admin/2fa/confirm">
+  <h1>turn on 2FA</h1>
+  ${error ? `<p class="notice error" role="alert">${escapeHtml(error)}</p>` : ""}
+  <input type="hidden" name="csrf" value="${session.csrf}">
+  <p>scan this with your authenticator app:</p>
+  ${qrSvg(otpauthUri(seed, SITE.name, username), "QR code for your authenticator app")}
+  <p>can't scan it? type this in instead: <code>${seed}</code></p>
+  <label>now the 6-digit code it shows ${CODE_INPUT}</label>
+  <div class="actions"><button class="primary">turn it on</button></div>
+</form>
+<p class="back"><a href="/admin/2fa">← never mind</a></p>`, status);
+}
+
+async function startTwoFactor(env: Env, session: Session, form: FormData, row: SignInRow, pepper: string): Promise<Response> {
+  if (row.totp_secret) return twoFactorPage(env, session, "2FA is already on.", 409);
+  await limited(env.SIGNIN_LIMITER, "code:writer");
+  const password = field(form, "password");
+  if (!isValidPassword(password) || !(await verifyPassword(password, row.password_salt, row.password_hash, pepper))) {
+    return twoFactorPage(env, session, "that password isn't right.", 401);
+  }
+  const seed = newSeed();
+  await env.BLOG_DB.prepare("UPDATE sign_in SET totp_pending = ? WHERE id = 1 AND totp_secret IS NULL").bind(await sealSeed(seed, pepper)).run();
+  return scanPage(session, row.username, seed);
+}
+
+async function confirmTwoFactor(env: Env, session: Session, form: FormData, row: SignInRow, pepper: string): Promise<Response> {
+  const seed = row.totp_pending ? await openSeed(row.totp_pending, pepper) : null;
+  if (!seed) return twoFactorPage(env, session, "start again from here, that setup is gone.", 400);
+  await limited(env.SIGNIN_LIMITER, "code:writer");
+  if ((await matchStep(seed, field(form, "code").replace(/\s/g, ""), now())) === null) {
+    return scanPage(session, row.username, seed, "that code isn't right, so nothing changed. try the next one it shows?", 401);
+  }
+  // Only the seed the code was checked against goes live.
+  const db = env.BLOG_DB;
+  const on = await db.prepare(
+    "UPDATE sign_in SET totp_secret = totp_pending, totp_pending = NULL, totp_last_step = 0 WHERE id = 1 AND totp_secret IS NULL AND totp_pending = ? RETURNING id",
+  ).bind(row.totp_pending).first();
+  if (!on) return twoFactorPage(env, session, "that setup already finished in another tab.", 409);
+  const codes = newRecoveryCodes();
+  const hashes = await Promise.all(codes.map((code) => sha256(plainRecoveryCode(code)!)));
+  await db.prepare("DELETE FROM recovery_codes").run();
+  await db.prepare(`INSERT INTO recovery_codes (code_hash) VALUES ${hashes.map(() => "(?)").join(", ")}`).bind(...hashes).run();
+  await db.prepare("DELETE FROM sessions WHERE csrf <> ?").bind(session.csrf).run(); // every other sign-in
+  return adminPage("2FA is on", `<section class="card">
+  <h1>2FA is on!</h1>
+  <p>save these recovery codes somewhere safe. if you lose your phone, each one gets you in once. you won't see them again after this page.</p>
+  <ul class="codes">${codes.map((code) => `<li><code>${code}</code></li>`).join("")}</ul>
+  <p><a class="button primary" href="/admin">saved them, back to the posts</a></p>
+</section>`);
+}
+
+async function twoFactor(request: Request, env: Env, url: URL, session: Session, action: string): Promise<Response> {
+  const form = await checkPost(request, url, session, env);
+  const row = await signInRow(env);
+  if (!row || !isValidPepper(env.PASSWORD_PEPPER)) throw new HttpError(503, "sign-in isn't switched on yet.");
+  if (action === "start") return startTwoFactor(env, session, form, row, env.PASSWORD_PEPPER);
+  if (action === "confirm") return confirmTwoFactor(env, session, form, row, env.PASSWORD_PEPPER);
+  if (!row.totp_secret) return twoFactorPage(env, session, "2FA is already off.", 409);
+  if (!(await spendCode(env, row.totp_secret, field(form, "code")))) {
+    return twoFactorPage(env, session, "that code isn't right, so nothing changed.", 401);
+  }
+  await env.BLOG_DB.prepare("UPDATE sign_in SET totp_secret = NULL, totp_pending = NULL WHERE id = 1").run();
+  await env.BLOG_DB.prepare("DELETE FROM recovery_codes").run();
+  return redirect("/admin?done=2fa_off");
 }
 
 // ---- rebuilds ----
@@ -379,6 +493,7 @@ const NOTICES: Record<string, string> = {
   saved: "draft saved.",
   unpublished: "back to draft. it comes off the site in about a minute.",
   deleted: "post deleted.",
+  "2fa_off": "2FA is off now.",
   rebuilding: "rebuild started. give it about a minute.",
   rebuild_failed: "saved, but the rebuild didn't start. hit \"retry the rebuild\" in a bit.",
 };
@@ -401,6 +516,7 @@ async function listPage(env: Env, url: URL, session: Session): Promise<Response>
   ${rows ? `<ul class="admin-posts">${rows}</ul>` : "<p>no posts in here yet. hit write a new post up there to start the first one!</p>"}
   <div class="actions">
     ${anyStuck ? `<form method="post" action="/admin/rebuild"><input type="hidden" name="csrf" value="${session.csrf}"><button>retry the rebuild</button></form>` : ""}
+    <a class="button" href="/admin/2fa">2FA</a>
     <form method="post" action="/admin/signout"><input type="hidden" name="csrf" value="${session.csrf}"><button>sign out</button></form>
   </div>
 </section>`);
@@ -417,6 +533,7 @@ async function signInPage(env: Env, error?: string, status = 200): Promise<Respo
   ${ready ? `<form class="editor" method="post" action="/admin/signin">
     <label>username <input name="username" required maxlength="32" autocomplete="username"></label>
     <label>password <input name="password" type="password" required maxlength="128" autocomplete="current-password"></label>
+    ${row.totp_secret ? `<label>2FA code <small>(or a recovery code)</small> ${CODE_INPUT}</label>` : ""}
     <div class="actions"><button class="primary">sign in</button></div>
   </form>` : setupLink ? "" : `<p class="notice">sign-in isn't switched on yet.</p>`}
   ${setupLink}
@@ -496,6 +613,7 @@ async function admin(request: Request, env: Env, url: URL): Promise<Response> {
     return signInPage(env);
   }
   if (method === "GET" && path === "/admin") return listPage(env, url, session);
+  if (method === "GET" && path === "/admin/2fa") return twoFactorPage(env, session);
   if (method === "GET" && path === "/admin/new") {
     return adminPage("new post", editor(session, {}, { title: "", slug: "", summary: "", body: "" }));
   }
@@ -506,6 +624,8 @@ async function admin(request: Request, env: Env, url: URL): Promise<Response> {
     if (edit) return savePost(request, env, url, session, edit[1]);
     const del = /^\/admin\/posts\/(\d+)\/delete$/.exec(path);
     if (del) return deletePost(request, env, url, session, del[1]);
+    const step = /^\/admin\/2fa\/(start|confirm|off)$/.exec(path);
+    if (step) return twoFactor(request, env, url, session, step[1]);
     if (path === "/admin/rebuild") {
       await checkPost(request, url, session, env);
       return redirect(`/admin?done=${(await requestRebuild(env)) ? "rebuilding" : "rebuild_failed"}`);
