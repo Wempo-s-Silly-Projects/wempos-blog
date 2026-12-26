@@ -8,18 +8,28 @@ little notes from the desk behind [Wempo's Forum](https://wempos-forum.com/), li
 It's a static site: markdown posts that live in the blog's own D1
 (`wempo-blog-data`, the only place posts are kept), turned into HTML by a small TypeScript build script and served as static
 files (Free plan, zero JavaScript in the pages). Worker code only runs for
-`/` (the sign-in ticket) and `/admin`, so reading the blog costs no Worker
-requests.
+`/admin`, so reading the blog costs no Worker requests.
 
-## write a post in the browser (employees)
+## write a post in the browser
 
-Sign in at **https://blog.wempos-forum.com/admin** with Wempo Accounts (owner
-or admin only). Write in markdown, hit **preview** to see the real page,
+Sign in at **https://blog.wempos-forum.com/admin** with the blog's own
+username and password (one writer; it isn't your forum account). Write in markdown, hit **preview** to see the real page,
 **save draft** to keep it private, **publish** to put it live. Publishing
 asks Workers Builds to rebuild the site (about a minute); the list shows
 whether each post is live yet, and offers a retry if a rebuild didn't go out.
 These posts live in the blog's D1 (`wempo-blog-data`); raw HTML in them is
 shown as text.
+
+## set up sign-in, or get back in
+
+1. Put two secrets on the Worker with `pnpm wrangler secret put <NAME>`, each
+   32 or more random characters: `PASSWORD_PEPPER` (once, then never change
+   it) and `SETUP_SECRET` (the setup code).
+2. Open `/admin/setup`, type the code, and pick a username and password.
+
+A setup code works once. Forgot the password? Put a **new** `SETUP_SECRET` on
+the Worker and do step 2 again: that sets a new password and signs out
+everywhere. Posts aren't touched.
 
 ## where posts live
 

@@ -27,12 +27,17 @@ import { markdownCopy, renderMarkdown } from "../src/html.ts";
 import worker, { slugify, type D1Like, type D1Statement, type Env } from "../src/worker.ts";
 
 const ORIGIN = "https://blog.wempos-forum.com";
-const GOOD_TICKET = "a".repeat(64);
-const USER_TICKET = "b".repeat(64);
+// Made-up test values, not real secrets.
+const CODE = "test-only setup code: goose wagon 7 plum";
+const NEW_CODE = "test-only second code: otter lamp 3 fig";
+const PASSWORD = "not a real password";
+const OTHER_PASSWORD = "another made-up password";
 
 function fakeD1(): { d1: D1Like; db: DatabaseSync } {
   const db = new DatabaseSync(":memory:");
-  db.exec(readFileSync(join(import.meta.dirname, "../migrations/0001_init.sql"), "utf8"));
+  for (const file of ["0001_init.sql", "0003_own_sign_in.sql"]) {
+    db.exec(readFileSync(join(import.meta.dirname, "../migrations", file), "utf8"));
+  }
   const d1: D1Like = {
     prepare(sql) {
       let values: SQLInputValue[] = [];
@@ -81,19 +86,8 @@ beforeEach(() => {
         return body === undefined ? new Response("nope", { status: 404 }) : new Response(body);
       },
     },
-    ACCOUNTS_WORKER: {
-      async fetch(request) {
-        assert.equal(request.headers.get("x-relay-token"), "relay-test");
-        assert.equal(request.headers.get("x-relay-worker"), "wempos-blog");
-        const { code } = (await request.json()) as { code: string };
-        if (code === GOOD_TICKET) return Response.json({ userId: 7, username: "wempo", role: "owner" });
-        if (code === USER_TICKET) return Response.json({ userId: 8, username: "someone", role: "user" });
-        return new Response("gone", { status: 410 });
-      },
-    },
-    ACCOUNTS_ORIGIN: "https://accounts.wempos-forum.com",
-    RELAY_TOKEN: "relay-test",
-    RELAY_WORKER_NAME: "wempos-blog",
+    PASSWORD_PEPPER: "test-only pepper, long enough to count",
+    SETUP_SECRET: CODE,
     DEPLOY_HOOK_URL: "https://hook.test/deploy",
   };
 });
@@ -105,11 +99,17 @@ afterEach(() => {
 const call = (path: string, init?: RequestInit) => worker.fetch(new Request(`${ORIGIN}${path}`, init), env);
 const count = (table: string): number => (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
 
+const setUp = (fields: Record<string, string> = {}, origin = ORIGIN) =>
+  post("/admin/setup", "", { code: CODE, username: "wempo", password: PASSWORD, again: PASSWORD, ...fields }, origin);
+const tryPassword = (password: string, username = "wempo", origin = ORIGIN) =>
+  post("/admin/signin", "", { username, password }, origin);
+const cookieFrom = (response: Response): string => (response.headers.get("set-cookie") ?? "").split(";")[0];
+
 async function signIn(): Promise<{ cookie: string; csrf: string }> {
-  const response = await call(`/?wt=${GOOD_TICKET}`);
+  const response = await setUp();
   assert.equal(response.status, 303);
   assert.equal(response.headers.get("location"), "/admin");
-  const cookie = (response.headers.get("set-cookie") ?? "").split(";")[0];
+  const cookie = cookieFrom(response);
   assert.match(cookie, /^__Host-blog_session=[0-9a-f]{64}$/);
   const csrf = (db.prepare("SELECT csrf FROM sessions").get() as { csrf: string }).csrf;
   return { cookie, csrf };
@@ -124,24 +124,98 @@ test("plain pages go straight to the static files", async () => {
   assert.equal(await response.text(), "<h1>home</h1>");
 });
 
-test("signed out, /admin offers Wempo Accounts sign-in back to this origin", async () => {
+test("before setup, /admin points at the setup page; after, it asks for the password", async () => {
+  assert.match(await (await call("/admin")).text(), /href="\/admin\/setup"/);
+  assert.match(await (await call("/admin/setup")).text(), /setup code/);
+  await signIn();
   const html = await (await call("/admin")).text();
-  assert.match(html, /forum crew/);
-  assert.ok(html.includes(`https://accounts.wempos-forum.com/?return=${encodeURIComponent(ORIGIN)}`));
+  assert.match(html, /action="\/admin\/signin"/);
+  assert.ok(!html.includes("/admin/setup"));
+  assert.equal((await call("/admin/setup")).status, 404);
 });
 
-test("an employee signs in with a ticket and lands on the editor list", async () => {
+test("setup makes the one sign-in and lands on the editor list", async () => {
   const { cookie } = await signIn();
-  const html = await (await call("/admin", { headers: { cookie } })).text();
-  assert.match(html, /hi wempo!/);
-  assert.equal((db.prepare("SELECT role FROM accounts").get() as { role: string }).role, "owner");
+  assert.match(await (await call("/admin", { headers: { cookie } })).text(), /hi wempo!/);
+  const row = db.prepare("SELECT * FROM sign_in").get() as Record<string, string>;
+  assert.ok(!JSON.stringify(row).includes(PASSWORD));
+  assert.ok(!JSON.stringify(row).includes(CODE));
 });
 
-test("non-employees and bad tickets don't get in", async () => {
-  assert.equal((await call(`/?wt=${USER_TICKET}`)).status, 403);
-  assert.equal((await call(`/?wt=${"c".repeat(64)}`)).status, 401);
-  assert.equal((await call("/?wt=nope")).status, 401);
+test("setup takes over the existing owner row, so old posts keep their author, and ends old sessions", async () => {
+  db.exec(`INSERT INTO accounts (id, sso_subject, username, role, created_at) VALUES (5, 'wempo-accounts:1', 'old', 'owner', 1);
+    INSERT INTO sessions VALUES ('${"0".repeat(64)}', 5, 'c', 9999999999);`);
+  await signIn();
+  assert.deepEqual({ ...db.prepare("SELECT id, username FROM accounts").get() }, { id: 5, username: "wempo" });
+  assert.equal(count("sessions"), 1);
+});
+
+test("setup refuses a wrong code, a weak password, a mismatch, a bad name and other sites", async () => {
+  assert.equal((await setUp({ code: "nope" })).status, 403);
+  assert.equal((await setUp({ password: "short", again: "short" })).status, 400);
+  assert.equal((await setUp({ again: OTHER_PASSWORD })).status, 400);
+  assert.equal((await setUp({ username: "<b>" })).status, 400);
+  assert.equal((await setUp({}, "https://evil.example")).status, 403);
+  assert.equal(count("sign_in"), 0);
   assert.equal(count("accounts"), 0);
+});
+
+test("a setup code works once; a new one makes a new password and signs everyone out", async () => {
+  const { cookie } = await signIn();
+  assert.equal((await setUp({ password: OTHER_PASSWORD, again: OTHER_PASSWORD })).status, 404);
+  env.SETUP_SECRET = NEW_CODE;
+  assert.equal((await setUp({ password: OTHER_PASSWORD, again: OTHER_PASSWORD })).status, 403, "the old code is dead");
+  assert.equal((await setUp({ code: NEW_CODE, password: OTHER_PASSWORD, again: OTHER_PASSWORD })).status, 303);
+  assert.doesNotMatch(await (await call("/admin", { headers: { cookie } })).text(), /hi wempo!/);
+  assert.equal((await tryPassword(PASSWORD)).status, 401);
+  assert.equal((await tryPassword(OTHER_PASSWORD)).status, 303);
+  assert.equal(count("sign_in"), 1);
+  assert.equal(count("accounts"), 1);
+});
+
+test("two people racing with one code: only the first gets in", async () => {
+  const replies = await Promise.all([setUp(), setUp({ username: "sneaky" })]);
+  assert.deepEqual(replies.map((r) => r.status).filter((status) => status === 303).length, 1);
+  assert.equal(count("sign_in"), 1);
+  assert.equal(count("sessions"), 1);
+});
+
+test("an easy code or a missing pepper keeps setup and sign-in shut", async () => {
+  env.SETUP_SECRET = "a".repeat(40);
+  assert.equal((await setUp({ code: "a".repeat(40) })).status, 404);
+  env.SETUP_SECRET = CODE;
+  env.PASSWORD_PEPPER = undefined;
+  assert.equal((await setUp()).status, 404);
+  assert.equal((await tryPassword(PASSWORD)).status, 503);
+  assert.match(await (await call("/admin")).text(), /isn't switched on yet/);
+});
+
+test("the password signs in; anything wrong gets the same answer", async () => {
+  assert.equal((await tryPassword(PASSWORD)).status, 401, "nothing set up yet");
+  await signIn();
+  const good = await tryPassword(PASSWORD, " Wempo ");
+  assert.equal(good.status, 303);
+  assert.match(await (await call("/admin", { headers: { cookie: cookieFrom(good) } })).text(), /hi wempo!/);
+  const wrongPassword = await tryPassword(OTHER_PASSWORD);
+  const wrongName = await tryPassword(PASSWORD, "someone");
+  assert.equal(wrongPassword.status, 401);
+  assert.equal(wrongName.status, 401);
+  assert.equal(await wrongPassword.text(), await wrongName.text());
+  assert.equal((await tryPassword(PASSWORD, "wempo", "https://evil.example")).status, 403);
+});
+
+test("sign-in and setup both stop at the rate limit", async () => {
+  await signIn();
+  env.SIGNIN_LIMITER = { limit: async () => ({ success: false }) };
+  assert.equal((await tryPassword(PASSWORD)).status, 429);
+  env.SETUP_SECRET = NEW_CODE;
+  assert.equal((await setUp({ code: NEW_CODE })).status, 429);
+});
+
+test("Wempo Accounts tickets don't do anything any more", async () => {
+  const response = await call(`/?wt=${"a".repeat(64)}`);
+  assert.equal(await response.text(), "<h1>home</h1>");
+  assert.equal(response.headers.get("set-cookie"), null);
 });
 
 test("forms need the session's csrf token and our own Origin", async () => {

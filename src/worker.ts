@@ -18,14 +18,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 ItsWempo
 
-// The blog's Worker. It only runs for "/" (to catch Wempo Accounts' ?wt=
-// sign-in ticket) and /admin; every other path is a static file served for
-// free (wrangler.jsonc run_worker_first). /admin is where employees (Wempo
-// Accounts owner/admin) write posts into the blog's D1. Publishing asks
-// Workers Builds to rebuild the static site, so readers never cost a Worker
-// request. Pages are plain forms: no client JavaScript anywhere.
+// The blog's Worker. It only runs for /admin; every other path is a static
+// file served for free (wrangler.jsonc run_worker_first). /admin is where
+// Wempo writes posts into the blog's D1, behind the blog's own username and
+// password. Publishing asks Workers Builds to rebuild the static site, so
+// readers never cost a Worker request. Pages are plain forms: no client
+// JavaScript anywhere.
 
 import { SITE, escapeHtml, markdownCopy, page, postArticle, renderMarkdown } from "./html.ts";
+import {
+  hashPassword, isValidPassword, isValidPepper, isValidSetupSecret, randomHex, sameString, sha256, verifyPassword,
+} from "./password.ts";
 
 // Just the parts of the Workers runtime types this file uses, so the same
 // code type-checks under Node for the tests.
@@ -47,10 +50,8 @@ export interface RateLimiter {
 export interface Env {
   ASSETS: FetcherLike;
   BLOG_DB: D1Like;
-  ACCOUNTS_WORKER?: FetcherLike;
-  ACCOUNTS_ORIGIN?: string;
-  RELAY_TOKEN?: string;
-  RELAY_WORKER_NAME?: string;
+  PASSWORD_PEPPER?: string;
+  SETUP_SECRET?: string;
   DEPLOY_HOOK_URL?: string;
   SIGNIN_LIMITER?: RateLimiter;
   WRITE_LIMITER?: RateLimiter;
@@ -81,8 +82,8 @@ const SESSION_COOKIE = "__Host-blog_session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
 const REBUILD_GRACE_SECONDS = 10 * 60; // a rebuild normally lands in ~1 min
 const DOUBLE_SUBMIT_SECONDS = 5;
-const EMPLOYEE_ROLES = new Set(["owner", "admin"]);
 const LIMITS = { title: 150, summary: 300, body: 100_000, slug: 80 } as const;
+const USERNAME = /^[a-z0-9_-]{2,32}$/i;
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 const ADMIN_HEADERS = {
@@ -105,20 +106,6 @@ class HttpError extends Error {
 
 const now = (): number => Math.floor(Date.now() / 1000);
 const today = (): string => new Date().toISOString().slice(0, 10);
-
-function hex(bytes: ArrayBuffer | Uint8Array): string {
-  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
-}
-const randomHex = (size: number): string => hex(crypto.getRandomValues(new Uint8Array(size)));
-async function sha256(text: string): Promise<string> {
-  return hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
-}
-function sameString(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
 
 function adminPage(title: string, body: string, status = 200, extra: Record<string, string> = {}): Response {
   return new Response(page({ title, description: title, path: "/admin", body }), {
@@ -164,58 +151,103 @@ async function createSession(env: Env, accountId: number): Promise<string> {
 }
 const CLEAR_COOKIE = `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
 
-// ---- Wempo Accounts sign-in (same handshake as Wempo Chat) ----
+// ---- sign-in ----
 
-const ssoReady = (env: Env): boolean => Boolean(env.ACCOUNTS_ORIGIN && env.RELAY_TOKEN && env.ACCOUNTS_WORKER);
-
-interface Employee {
-  userId: number;
+interface SignInRow {
+  account_id: number;
   username: string;
-  role: string;
+  password_salt: string;
+  password_hash: string;
+  setup_hash: string;
 }
 
-async function redeemTicket(env: Env, code: string): Promise<Employee | null> {
-  try {
-    const response = await env.ACCOUNTS_WORKER!.fetch(new Request("https://sso.internal/api/sso/redeem", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-relay-token": env.RELAY_TOKEN!,
-        "x-relay-worker": env.RELAY_WORKER_NAME || "wempos-blog",
-      },
-      body: JSON.stringify({ code }),
-    }));
-    if (!response.ok) return null;
-    const body = (await response.json()) as Partial<Employee> | null;
-    if (!body || !Number.isSafeInteger(body.userId) || (body.userId as number) < 1) return null;
-    if (typeof body.username !== "string" || typeof body.role !== "string") return null;
-    return body as Employee;
-  } catch {
-    return null;
-  }
+const signInRow = (env: Env): Promise<SignInRow | null> =>
+  env.BLOG_DB.prepare("SELECT * FROM sign_in WHERE id = 1").first<SignInRow>();
+
+// The hash of the setup code while it can still be used, or null. Each code
+// works once; forgot the password? put a new SETUP_SECRET on the Worker.
+async function openSetup(env: Env, row: SignInRow | null): Promise<string | null> {
+  if (!isValidPepper(env.PASSWORD_PEPPER) || !isValidSetupSecret(env.SETUP_SECRET)) return null;
+  const setupHash = await sha256(env.SETUP_SECRET);
+  return row?.setup_hash === setupHash ? null : setupHash;
 }
 
-async function signIn(request: Request, env: Env, ticket: string): Promise<Response> {
-  if (!ssoReady(env)) throw new HttpError(503, "Wempo Accounts sign-in isn't switched on here yet.");
+// Forms without a session yet: our own Origin, then the rate limit.
+async function readSignedOutForm(request: Request, env: Env, url: URL): Promise<FormData> {
+  checkOrigin(request, url);
   await limited(env.SIGNIN_LIMITER, request.headers.get("cf-connecting-ip") ?? "unknown");
-  const employee = /^[0-9a-f]{64}$/i.test(ticket) ? await redeemTicket(env, ticket.toLowerCase()) : null;
-  if (!employee) throw new HttpError(401, "that sign-in link expired. sign in again?");
-  const subject = `wempo-accounts:${employee.userId}`;
-  const db = env.BLOG_DB;
-  const existing = await db.prepare("SELECT id FROM accounts WHERE sso_subject = ?").bind(subject).first<{ id: number }>();
-  if (!EMPLOYEE_ROLES.has(employee.role)) {
-    // Wempo Accounts is the truth: someone who stopped being staff loses access.
-    if (existing) await db.prepare("DELETE FROM sessions WHERE account_id = ?").bind(existing.id).run();
-    throw new HttpError(403, "this corner's just for the forum crew. if you're on the team, ask Wempo to check your role!");
+  return request.formData();
+}
+
+async function signIn(request: Request, env: Env, url: URL): Promise<Response> {
+  const form = await readSignedOutForm(request, env, url);
+  if (!isValidPepper(env.PASSWORD_PEPPER)) throw new HttpError(503, "sign-in isn't switched on yet.");
+  const password = field(form, "password");
+  const row = await signInRow(env);
+  if (row && isValidPassword(password)) {
+    // Both are always checked, so a wrong name takes as long as a wrong password.
+    const passwordFits = await verifyPassword(password, row.password_salt, row.password_hash, env.PASSWORD_PEPPER);
+    const nameFits = field(form, "username").trim().toLowerCase() === row.username.toLowerCase();
+    if (passwordFits && nameFits) return redirect("/admin", { "set-cookie": await createSession(env, row.account_id) });
   }
-  let accountId = existing?.id;
-  if (accountId) {
-    await db.prepare("UPDATE accounts SET username = ?, role = ? WHERE id = ?").bind(employee.username.slice(0, 64), employee.role, accountId).run();
-  } else {
-    await db.prepare("INSERT INTO accounts (sso_subject, username, role, created_at) VALUES (?, ?, ?, ?)")
-      .bind(subject, employee.username.slice(0, 64), employee.role, now()).run();
-    accountId = (await db.prepare("SELECT id FROM accounts WHERE sso_subject = ?").bind(subject).first<{ id: number }>())!.id;
-  }
+  return signInPage(env, "that username and password don't match. try again?", 401);
+}
+
+function setupPage(error?: string, status = 200, username = ""): Response {
+  return adminPage("set up sign-in", `<form class="card editor" method="post" action="/admin/setup">
+  <h1>set up sign-in</h1>
+  ${error ? `<p class="notice error" role="alert">${escapeHtml(error)}</p>` : ""}
+  <p>pick the username and password you'll write posts with. you need the setup code for this, and it only works once.</p>
+  <label>setup code <input name="code" type="password" required maxlength="4096" autocomplete="off"></label>
+  <label>username <input name="username" required maxlength="32" pattern="[A-Za-z0-9_\\-]{2,32}" autocomplete="username" value="${escapeHtml(username)}"></label>
+  <label>password <small>(12 characters or more)</small> <input name="password" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
+  <label>password again <input name="again" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
+  <div class="actions"><button class="primary">save it</button></div>
+</form>`, status);
+}
+
+function setupProblem(username: string, password: string, again: string): string | null {
+  if (!USERNAME.test(username)) return "the username can only have a-z, 0-9, - and _, and needs 2 to 32 of them.";
+  if (!isValidPassword(password)) return "the password needs 12 to 128 characters.";
+  if (password !== again) return "those two passwords aren't the same. type them again?";
+  return null;
+}
+
+// The writer's account: the owner row that's already there (it's the author
+// of the old posts), or a new one.
+async function writerAccount(env: Env, username: string): Promise<number> {
+  const owner = await env.BLOG_DB.prepare("SELECT id FROM accounts WHERE role = 'owner' ORDER BY id LIMIT 1").first<{ id: number }>();
+  if (owner) return owner.id;
+  const made = await env.BLOG_DB.prepare(
+    `INSERT INTO accounts (sso_subject, username, role, created_at) VALUES ('blog:owner', ?, 'owner', ?)
+     ON CONFLICT (sso_subject) DO UPDATE SET username = excluded.username RETURNING id`,
+  ).bind(username, now()).first<{ id: number }>();
+  return made!.id;
+}
+
+async function setUp(request: Request, env: Env, url: URL): Promise<Response> {
+  const setupHash = await openSetup(env, await signInRow(env));
+  if (!setupHash || !isValidPepper(env.PASSWORD_PEPPER)) throw new HttpError(404, "nothing here.");
+  if (request.method === "GET") return setupPage();
+  const form = await readSignedOutForm(request, env, url);
+  const username = field(form, "username").trim();
+  const password = field(form, "password");
+  if (!sameString(await sha256(field(form, "code").trim()), setupHash)) return setupPage("that setup code isn't right.", 403, username);
+  const problem = setupProblem(username, password, field(form, "again"));
+  if (problem) return setupPage(problem, 400, username);
+
+  const { salt, hash } = await hashPassword(password, env.PASSWORD_PEPPER);
+  const accountId = await writerAccount(env, username);
+  // The WHERE makes a code work once, even for two people sending it together.
+  const saved = await env.BLOG_DB.prepare(
+    `INSERT INTO sign_in (id, account_id, username, password_salt, password_hash, setup_hash, updated_at) VALUES (1, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET account_id = excluded.account_id, username = excluded.username, password_salt = excluded.password_salt,
+       password_hash = excluded.password_hash, setup_hash = excluded.setup_hash, updated_at = excluded.updated_at
+     WHERE sign_in.setup_hash <> excluded.setup_hash RETURNING id`,
+  ).bind(accountId, username, salt, hash, setupHash, now()).first();
+  if (!saved) throw new HttpError(409, "that setup code was just used. sign in instead?");
+  await env.BLOG_DB.prepare("UPDATE accounts SET username = ? WHERE id = ?").bind(username, accountId).run();
+  await env.BLOG_DB.prepare("DELETE FROM sessions").run();
   return redirect("/admin", { "set-cookie": await createSession(env, accountId) });
 }
 
@@ -300,9 +332,12 @@ function validate(input: PostInput): string | null {
   return null;
 }
 
+function checkOrigin(request: Request, url: URL): void {
+  if (request.headers.get("origin") !== url.origin) throw new HttpError(403, "that form came from somewhere else, so it was ignored.");
+}
+
 async function checkPost(request: Request, url: URL, session: Session, env: Env): Promise<FormData> {
-  const origin = request.headers.get("origin");
-  if (origin !== url.origin) throw new HttpError(403, "that form came from somewhere else, so it was ignored.");
+  checkOrigin(request, url);
   const form = await request.formData();
   if (!sameString(field(form, "csrf"), session.csrf)) throw new HttpError(403, "that form went stale. reload the page and try again.");
   await limited(env.WRITE_LIMITER, `account:${session.account.id}`);
@@ -371,13 +406,21 @@ async function listPage(env: Env, url: URL, session: Session): Promise<Response>
 </section>`);
 }
 
-function signInPage(env: Env, url: URL): Response {
-  const link = ssoReady(env) ? `${env.ACCOUNTS_ORIGIN}/?return=${encodeURIComponent(url.origin)}` : null;
+async function signInPage(env: Env, error?: string, status = 200): Promise<Response> {
+  const row = await signInRow(env);
+  const setupLink = (await openSetup(env, row)) ? `<p><a href="/admin/setup">got a setup code? use it here</a></p>` : "";
+  const ready = row && isValidPepper(env.PASSWORD_PEPPER);
   return adminPage("sign in", `<section class="card">
   <h1>sign in</h1>
-  <p>this corner's just for the forum crew. sign in with Wempo Accounts to write posts :3</p>
-  ${link ? `<p><a class="button primary" href="${escapeHtml(link)}">sign in with Wempo Accounts</a></p>` : "<p class=\"notice\">sign-in isn't switched on yet.</p>"}
-</section>`);
+  <p>this corner's just for whoever writes the blog :3</p>
+  ${error ? `<p class="notice error" role="alert">${escapeHtml(error)}</p>` : ""}
+  ${ready ? `<form class="editor" method="post" action="/admin/signin">
+    <label>username <input name="username" required maxlength="32" autocomplete="username"></label>
+    <label>password <input name="password" type="password" required maxlength="128" autocomplete="current-password"></label>
+    <div class="actions"><button class="primary">sign in</button></div>
+  </form>` : setupLink ? "" : `<p class="notice">sign-in isn't switched on yet.</p>`}
+  ${setupLink}
+</section>`, status);
 }
 
 async function findPost(env: Env, id: string): Promise<PostRow> {
@@ -443,12 +486,14 @@ function editPage(session: Session, post: PostRow): Response {
 }
 
 async function admin(request: Request, env: Env, url: URL): Promise<Response> {
-  const session = await readSession(request, env);
   const path = url.pathname.replace(/\/+$/, "") || "/admin";
   const method = request.method;
+  if (path === "/admin/setup" && (method === "GET" || method === "POST")) return setUp(request, env, url);
+  if (path === "/admin/signin" && method === "POST") return signIn(request, env, url);
+  const session = await readSession(request, env);
   if (!session) {
     if (method !== "GET") throw new HttpError(401, "you got signed out. sign in again?");
-    return signInPage(env, url);
+    return signInPage(env);
   }
   if (method === "GET" && path === "/admin") return listPage(env, url, session);
   if (method === "GET" && path === "/admin/new") {
@@ -479,9 +524,6 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     try {
-      if (url.pathname === "/" && request.method === "GET" && url.searchParams.has("wt")) {
-        return await signIn(request, env, url.searchParams.get("wt") ?? "");
-      }
       if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return await admin(request, env, url);
       return await env.ASSETS.fetch(request);
     } catch (error) {
