@@ -24,7 +24,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { siteFiles } from "../scripts/build.js";
+import { checkMode, siteFiles } from "../scripts/build.js";
 import { fingerprint, html, prettyDate, raw, renderMarkdown } from "../src/site.js";
 
 const root = join(import.meta.dirname, "..");
@@ -91,6 +91,13 @@ test("pages ship no script that runs, so the strict CSP holds", async () => {
     assert.ok((text.match(/<script[^>]*>/gi) ?? []).every((tag) => tag === '<script type="application/ld+json">'), name);
   }
   assert.match(files._headers, /default-src 'none'/);
+});
+
+test("the live site can never be built from the practice database", () => {
+  checkMode({ BLOG_D1: "remote", WORKERS_CI: "1" });
+  checkMode({ BLOG_D1: "local" });
+  assert.throws(() => checkMode({ BLOG_D1: "local", WORKERS_CI: "1" }), /pnpm run deploy/);
+  assert.throws(() => checkMode({}), /BLOG_D1/);
 });
 
 test("an empty blog still builds", async () => {

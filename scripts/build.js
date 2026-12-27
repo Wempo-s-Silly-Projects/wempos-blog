@@ -155,9 +155,17 @@ const HEADERS = `/*
 
 // ---- the build ----
 
+// Cloudflare sets WORKERS_CI on its build machines. A build there is the live
+// site, so it has to read the real posts.
+export function checkMode({ BLOG_D1: mode, WORKERS_CI: isLiveBuild }) {
+  if (mode !== "remote" && mode !== "local") throw new Error('posts live in D1: set BLOG_D1 to "remote" or "local"');
+  if (isLiveBuild && mode === "local") {
+    throw new Error("this would put practice posts on the live site. leave the build command empty and set the deploy command to: pnpm run deploy");
+  }
+}
+
 // wrangler reads D1 for us (in Workers Builds the build token signs in).
 function readPosts(mode) {
-  if (mode !== "remote" && mode !== "local") throw new Error('posts live in D1: set BLOG_D1 to "remote" or "local"');
   const output = execFileSync(
     "pnpm",
     ["exec", "wrangler", "d1", "execute", DATABASE, `--${mode}`, "--json", "--command", QUERY],
@@ -194,6 +202,7 @@ export async function siteFiles(unsorted) {
 if (import.meta.main) {
   const root = join(import.meta.dirname, "..");
   const out = join(root, "dist");
+  checkMode(process.env);
   const posts = readPosts(process.env.BLOG_D1);
   const files = await siteFiles(posts);
   await rm(out, { recursive: true, force: true });

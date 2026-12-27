@@ -75,7 +75,9 @@ pnpm only (never npm/npx).
 
 **Workers Builds runs `pnpm run deploy` on every push to `development`**, so a
 merge there is live a minute later. It refuses to ship if the database comes
-back with no posts.
+back with no posts. In the Worker's build settings the build command stays
+empty, the deploy command is `pnpm run deploy`, and the deploy hook points at
+`development`; any other build there stops instead of shipping practice posts.
 
 ## licence
 
