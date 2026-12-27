@@ -67,7 +67,6 @@
 }
 
 html {
-  font-family: var(--font);
   color: var(--ink);
   background: var(--desk);
   font-synthesis: none;
@@ -280,7 +279,7 @@ h1 {
   }
 }
 
-/* /admin: the employee editor (plain forms, no scripts). */
+/* /admin: the editor (plain forms, no scripts). */
 .editor label {
   display: block;
   margin-block-end: 1rem;
@@ -323,9 +322,9 @@ button,
 .button {
   display: inline-block;
   padding: 0.5rem 1rem;
-  border: 2px solid var(--on-yellow);
+  border: 2px solid var(--ink);
   border-radius: 0.45rem 0.65rem 0.4rem 0.55rem;
-  color: var(--on-yellow);
+  color: var(--ink);
   background: var(--paper);
   font: inherit;
   font-weight: 700;
@@ -335,6 +334,8 @@ button,
 
 button.primary,
 .button.primary {
+  border-color: var(--on-yellow);
+  color: var(--on-yellow);
   background: var(--yellow);
 }
 
@@ -366,6 +367,18 @@ button:hover,
 .admin-posts .meta {
   display: block;
   margin: 0;
+}
+
+.qr {
+  display: block;
+  width: min(100%, 15rem);
+  border-radius: 0.45rem;
+}
+
+.codes {
+  columns: 2;
+  list-style: none;
+  padding: 0;
 }
 
 .danger {
