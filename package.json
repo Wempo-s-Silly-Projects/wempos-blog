@@ -27,6 +27,6 @@
     "qrcode-generator": "^2.0.4"
   },
   "devDependencies": {
-    "wrangler": "^4.174.0"
+    "wrangler": "^4.176.0"
   }
 }
