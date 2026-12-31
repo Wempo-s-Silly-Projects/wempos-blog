@@ -152,7 +152,7 @@ ${body}
 </main>
 <footer class="site-footer">
   <div class="wrap">
-    <p>made with love + markdown · AGPL-3.0 · <a href="${SITE.source}">source on GitHub</a> · <a href="${SITE.forum}/">back to the forum</a></p>
+    <p>made with love + markdown · AGPL-3.0-or-later · <a href="${SITE.source}">source on GitHub</a> · <a href="${SITE.forum}/">back to the forum</a></p>
   </div>
 </footer>
 </body>

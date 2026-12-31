@@ -67,6 +67,13 @@ test("the build makes every page, feed and agent file, newest post first", async
   assert.deepEqual(JSON.parse(files["live.json"]), { "my-post": await fingerprint(post), newer: await fingerprint(newer) });
 });
 
+test("the footer names the license in full", async () => {
+  const files = await siteFiles([post]);
+  for (const file of ["index.html", "404.html", "posts/my-post/index.html"]) {
+    assert.match(files[file], /<footer[^]* AGPL-3\.0-or-later /, file);
+  }
+});
+
 test("titles are escaped everywhere they're printed", async () => {
   const files = await siteFiles([post]);
   for (const file of ["index.html", "feed.xml", "posts/my-post/index.html"]) {
