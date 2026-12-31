@@ -23,7 +23,7 @@
     "check": "bash scripts/check.sh"
   },
   "dependencies": {
-    "marked": "^18.4.2",
+    "marked": "^18.4.4",
     "qrcode-generator": "^2.0.4"
   },
   "devDependencies": {
